@@ -1,9 +1,126 @@
+import logging
+import math
 import random as _random
+from dataclasses import dataclass, replace
 
 import numpy as np
 
 from .base import ChainableBlock, Context
 import inspect
+
+logger = logging.getLogger(__name__)
+
+
+def _softmax_choice(items, scores, temperature):
+    """
+    Pick one of *items* with probability proportional to ``exp(score / temperature)``.
+    A temperature of 0 (or less) always picks the first item with the highest score.
+    """
+    if len(items) == 1 or temperature is None or temperature <= 0:
+        best = max(scores)
+        return next(i for i, s in zip(items, scores) if s == best)
+    top = max(scores)
+    if math.isinf(temperature):
+        return _random.choice(items)
+    weights = [math.exp((s - top) / temperature) for s in scores]
+    return _random.choices(items, weights=weights, k=1)[0]
+
+
+def _pick_by_param(items, param):
+    """Map an optimiser parameter in ``[0, 1]`` onto an item of a list."""
+    return items[int(param * len(items)) % len(items)]
+
+
+def _is_unmodified_copy(original, copy) -> bool:
+    """Whether *copy* has the same graph as *original* (atoms in the same order, same bonds)"""
+    from buildamol.structural.reactivity import _graph_signature
+
+    if _graph_signature(original)[1:] != _graph_signature(copy)[1:]:
+        return False
+    return all(
+        a.element == b.element for a, b in zip(original.get_atoms(), copy.get_atoms())
+    )
+
+
+def _heavy_atoms(mol) -> list:
+    return [a for a in mol.get_atoms() if a.element.upper() != "H"]
+
+
+def _bam_matches_rdkit(bam_mol, rdmol) -> bool:
+    """Whether the heavy atoms of a BuildAMol molecule correspond to the atoms of an (H-stripped) rdkit molecule"""
+    heavy = _heavy_atoms(bam_mol)
+    if len(heavy) != rdmol.GetNumAtoms():
+        return False
+    if any(
+        a.element.upper() != b.GetSymbol().upper() for a, b in zip(heavy, rdmol.GetAtoms())
+    ):
+        return False
+    n_bonds = sum(
+        1
+        for b in bam_mol.get_bonds()
+        if b.atom1.element.upper() != "H" and b.atom2.element.upper() != "H"
+    )
+    return n_bonds == rdmol.GetNumBonds()
+
+
+def _rdkit_downstream(rwmol, bonder: int, start: int) -> set:
+    """
+    The atoms that leave together with *start* when the bond between *bonder* and *start* is broken
+    (everything reachable from *start* without passing *bonder*). If *start* is part of a ring with
+    *bonder* only *start* itself is returned.
+    """
+    seen = {start}
+    stack = [start]
+    while stack:
+        i = stack.pop()
+        for nb in rwmol.GetAtomWithIdx(i).GetNeighbors():
+            j = nb.GetIdx()
+            if j == bonder:
+                if i != start:
+                    return {start}
+                continue
+            if j not in seen:
+                seen.add(j)
+                stack.append(j)
+    return seen
+
+
+@dataclass
+class _ReactiveState:
+    """What a reactive FindLinkerAtoms left on a context (used by Connect)."""
+
+    finder: "FindLinkerAtoms"
+    reactor: object
+    molecule: object
+    signature: tuple
+    linker: object
+    deleter: object
+    param: float
+    temperature: float
+    # rdkit-accelerated backend only: the BuildAMol molecule the sites were detected in
+    # and the map from its heavy atoms to the atom indices of the rdkit molecule
+    view: object = None
+    index: dict = None
+
+    def is_current(self, context) -> bool:
+        """Whether the context still describes the reactive choice (the linker was not overwritten)"""
+        return (
+            context.sites is not None
+            and self.molecule is context.molecule
+            and self.linker == context.linker_atom
+            and self.deleter == context.deleter_atom
+        )
+
+    def sites(self, context) -> list:
+        """The context's sites, re-detected if the molecule was modified in the meantime"""
+        from buildamol.structural.reactivity import _graph_signature
+
+        if self.view is not None:
+            # rdkit molecules are replaced rather than modified (checked by is_current)
+            return context.sites
+        if _graph_signature(context.molecule) != self.signature:
+            return self.finder._reactive_sites(context.molecule, self.reactor, None)
+        return context.sites
 
 
 class Modify(ChainableBlock):
@@ -391,23 +508,70 @@ class SetLinkerAtoms(ChainableBlock):
 
 class FindLinkerAtoms(ChainableBlock):
     """
-    Finds a linker atom and a hydrogen to delete.
+    Finds a linker atom and an atom to delete.
 
     ``how`` parameter
     -----------------
-    ``None`` (default)
-        Stochastic in normal mode; **optimisable** — the ``Optimizer`` injects
-        a float in ``[0, 1]`` that is mapped to an index into the list of
-        H-bearing candidate atoms in the attach residue.  ``n_params = 1``.
+    ``None`` / ``"reactive"`` (default)
+        Chemistry-based: the reactive sites of the attach residue are detected (see
+        `buildamol.structural.reactivity`) and stored on the context as ``context.sites``.
+        If both contexts that are joined by a ``Connect`` carry sites, ``Connect`` chooses the
+        connection using the pairing table of an `AutoReact` (e.g. an amine of one molecule is
+        joined to a carboxylic acid of the other to form an amide, deleting the acid's OH).
+        The linker and deleter atoms of the most reactive site (or an optimised/sampled one) are set
+        on the context as well, so the block can also be used before blocks other than ``Connect``.
+        **Optimisable**, ``n_params = 1``: the parameter picks the site (see Notes).
+    ``"any"``
+        Any H-bearing atom of the attach residue, deleting one of its hydrogens
+        (the default before reactivity-based linking). **Optimisable**, ``n_params = 1``:
+        the parameter is mapped to an index into the list of candidate atoms.
     ``"random"``
         Always random; ``n_params = 0`` (fixed stochastic, not optimisable).
     Any named strategy (``"highest_cip"``, …)
         Always uses that strategy; ``n_params = 0``.
     callable
         Called as ``how(molecule) -> (linker_atom, deleter_atom)``; ``n_params = 0``.
+
+    Parameters
+    ----------
+    how : str or callable, optional
+        The strategy (see above).
+    reactor : AutoReact, optional
+        Only used in reactive mode. The `AutoReact` instance whose reactivities are used to
+        detect the sites. If this block prepares the *target* of a ``Connect``, its reactor also
+        provides the pairing table to rank the connections. Use this to supply custom pairs::
+
+            R = bam.AutoReact(pairs={("Amine", "Ester"): (0.95, 1, "amide")})
+            core | FindLinkerAtoms(reactor=R) | Connect(fragments | FindLinkerAtoms(reactor=R))
+
+        By default ``AutoReact.default`` is used (looked up at call time, so replacing it
+        affects all pipelines as well as the ``+`` operator).
+    temperature : float
+        Only used in reactive mode, when no optimiser parameter is given. Sites and connections are
+        sampled with probability proportional to ``exp(score / temperature)``. Small temperatures
+        strongly favour the best scoring options (the default ``0.1`` makes an option that scores
+        0.1 lower about 2.7x less likely, a C-H fallback next to an amide practically impossible).
+        ``0`` always picks the best option (deterministic), ``float("inf")`` samples uniformly.
+        If this block prepares the target of a ``Connect`` its temperature is used for the connection.
+
+    Notes
+    -----
+    In reactive mode the optimiser parameters of the two ``FindLinkerAtoms`` that prepare a
+    ``Connect`` are used jointly: the target's parameter picks one of the target sites that can react
+    with the source (ordered by their best connection), the source's parameter picks one of the
+    connections of that site (best first). If the block is not followed by a ``Connect``,
+    the parameter picks one of the residue's sites (most reactive first).
+
+    In the *rdkit-accelerated* backend the sites are detected on a BuildAMol view of the
+    (H-stripped) rdkit molecule: the building block itself if the rdkit molecule is an unmodified
+    conversion of it (so its sites stay cached), otherwise a cheap 2D conversion. The linker atom is
+    set as an rdkit atom index and ``Connect`` removes the leaving groups and sets the bond order
+    on the rdkit molecule directly, giving the same products as the *buildamol-native* backend.
     """
 
     _allowed_how = [
+        "reactive",
+        "any",
         "random",
         "highest_cip",
         "lowest_cip",
@@ -423,11 +587,14 @@ class FindLinkerAtoms(ChainableBlock):
         "carboxyl_O",
         "carboxyl_C",
     ]
+    _optimisable_how = (None, "reactive", "any")
 
-    def __init__(self, how=None):
+    def __init__(self, how=None, reactor=None, temperature: float = 0.1):
         self._raw_how = how  # preserve the user's original intent
+        self.reactor = reactor
+        self.temperature = temperature
 
-        if how is None:
+        if how in (None, "reactive", "any"):
             self.how = None  # handled inline in __call__
         elif callable(how):
             self.how = how
@@ -439,13 +606,18 @@ class FindLinkerAtoms(ChainableBlock):
             )
 
     @property
+    def is_reactive(self) -> bool:
+        """Whether the block finds linkers by reactive site detection"""
+        return self._raw_how in (None, "reactive")
+
+    @property
     def n_params(self) -> int:
-        return 1 if self._raw_how is None else 0
+        return 1 if self._raw_how in self._optimisable_how else 0
 
     @property
     def param_bounds(self) -> list:
-        # [0, 1] float maps onto the candidate atom list at call time.
-        return [(0.0, 1.0)] if self._raw_how is None else []
+        # [0, 1] float maps onto the candidate (site or atom) list at call time.
+        return [(0.0, 1.0)] if self._raw_how in self._optimisable_how else []
 
     # ── shared helpers ────────────────────────────────────────────────────────
 
@@ -634,8 +806,122 @@ class FindLinkerAtoms(ChainableBlock):
 
     # ── buildamol-native call ─────────────────────────────────────────────────
 
+    def _get_reactor(self):
+        if self.reactor is not None:
+            return self.reactor
+        from buildamol.core.autoreact import AutoReact
+
+        return AutoReact.default
+
+    def _reactive_sites(self, molecule, reactor, origin=None) -> list:
+        """The reactive sites of the molecule's attach residue (detected on the full molecule and cached)."""
+        from buildamol.structural.reactivity import SiteMap
+
+        if (
+            reactor.cache
+            and origin is not None
+            and origin is not molecule
+            and SiteMap.lookup(molecule, reactor.reactivities) is None
+            and _is_unmodified_copy(origin, molecule)
+        ):
+            # detect the sites once on the building block itself and only transfer them onto its copies
+            reactor.site_map(origin).copy_to(origin, molecule).store(molecule)
+
+        residue = self._get_residue(molecule)
+        return [s for s in reactor.sites(molecule) if s.bonder.parent is residue]
+
+    def _find_reactive(self, context: Context) -> Context:
+        from buildamol.structural.reactivity import _graph_signature
+
+        molecule = context.molecule
+        reactor = self._get_reactor()
+        sites = self._reactive_sites(molecule, reactor, context.origin)
+        if not sites:
+            raise ValueError(
+                f"No reactive sites found in residue {self._get_residue(molecule)}."
+            )
+
+        site, param = self._pick_site(sites)
+        context.linker_atom = site.bonder
+        context.deleter_atom = site.deletes[0] if site.deletes else None
+        context.sites = sites
+        context._reactive = _ReactiveState(
+            finder=self,
+            reactor=reactor,
+            molecule=molecule,
+            signature=_graph_signature(molecule),
+            linker=context.linker_atom,
+            deleter=context.deleter_atom,
+            param=param,
+            temperature=self.temperature,
+        )
+        return context
+
+    def _pick_site(self, sites):
+        """Pick one of the sites (optimised or sampled); returns the site and the consumed parameter"""
+        param = self._next_param()
+        ranked = sorted(sites, key=lambda s: -s.score)  # stable: detection order breaks ties
+        if param is not None:
+            return _pick_by_param(ranked, param), param
+        return (
+            _softmax_choice(ranked, [s.score for s in ranked], self.temperature),
+            param,
+        )
+
+    def _rdkit_view(self, context):
+        """A BuildAMol molecule whose heavy atoms correspond to the atoms of the context's rdkit molecule"""
+        bam_mol = context.bam_molecule
+        if bam_mol is not None and _bam_matches_rdkit(bam_mol, context.molecule):
+            # an unmodified building block: its sites stay cached on it across calls
+            return bam_mol
+        from .base import _rdkit_to_bam_lightweight
+
+        # site detection only needs the bond graph, so a 2D layout is enough
+        view = _rdkit_to_bam_lightweight(context.molecule)
+        if not _bam_matches_rdkit(view, context.molecule):
+            raise RuntimeError(
+                "Could not map the rdkit molecule onto a BuildAMol molecule for site detection"
+            )
+        return view
+
+    def _find_reactive_rdkit(self, context: Context) -> Context:
+        reactor = self._get_reactor()
+        view = self._rdkit_view(context)
+        index = {a: i for i, a in enumerate(_heavy_atoms(view))}
+        allowed = self._rdkit_allowed_indices(context)
+        sites = [
+            s
+            for s in reactor.sites(view)
+            if allowed is None or index[s.bonder] in allowed
+        ]
+        if not sites:
+            raise ValueError("No reactive sites found in the molecule.")
+
+        site, param = self._pick_site(sites)
+        context.linker_atom = index[site.bonder]
+        context.deleter_atom = None  # implicit Hs — handled by Connect
+        context.sites = sites
+        context._reactive = _ReactiveState(
+            finder=self,
+            reactor=reactor,
+            molecule=context.molecule,
+            signature=None,
+            linker=context.linker_atom,
+            deleter=None,
+            param=param,
+            temperature=self.temperature,
+            view=view,
+            index=index,
+        )
+        return context
+
     def _call_buildamol_native(self, context: Context, *args, **kwargs) -> Context:
-        if self._raw_how is None:
+        # any other strategy overrides an earlier reactive annotation
+        context.sites = None
+        context._reactive = None
+        if self.is_reactive:
+            return self._find_reactive(context)
+        if self._raw_how == "any":
             # Optimisable: map a [0,1] float onto the candidate list.
             atoms = self._get_candidates(context.molecule)
             param = self._next_param()
@@ -805,10 +1091,15 @@ class FindLinkerAtoms(ChainableBlock):
     # ── rdkit-accelerated call ────────────────────────────────────────────────
 
     def _call_rdkit_accelerated(self, context: Context, *args, **kwargs) -> Context:
+        context.sites = None
+        context._reactive = None
+        if self.is_reactive:
+            return self._find_reactive_rdkit(context)
+
         mol = context.molecule
         allowed_indices = self._rdkit_allowed_indices(context)
 
-        if self._raw_how is None:
+        if self._raw_how in self._optimisable_how:
             atoms = self._rdkit_get_candidates(mol, allowed_indices)
             if not atoms:
                 raise ValueError("No H-bearing atoms found in molecule.")
@@ -837,7 +1128,34 @@ class FindLinkerAtoms(ChainableBlock):
         return context
 
 
+def _is_reactive(context) -> bool:
+    """Whether a context was prepared by a reactive FindLinkerAtoms (and not overwritten since)"""
+    state = getattr(context, "_reactive", None)
+    return state is not None and state.is_current(context)
+
+
 class Connect(ChainableBlock):
+    """
+    Connects the molecule of the current context to the molecule produced by another pipeline.
+
+    The other pipeline is run on every call and must set a linker atom (e.g. using ``FindLinkerAtoms``
+    or ``SetLinkerAtoms``).
+
+    If both contexts were prepared by ``FindLinkerAtoms`` in reactive mode (the default), the
+    connection is chosen chemically: all pairs of their reactive sites are ranked using the
+    pairing table of the target's `AutoReact` (see ``FindLinkerAtoms(reactor=...)``) and one is
+    picked (optimised, or sampled according to the target's ``temperature``). The bond is then
+    formed with the correct leaving groups and bond order (e.g. an imine double bond).
+
+    Otherwise (e.g. after ``SetLinkerAtoms``, a named or a callable ``FindLinkerAtoms`` strategy
+    on either side) the linker and deleter atoms of the two contexts are connected as they are.
+
+    Parameters
+    ----------
+    other_block : ChainableBlock
+        The pipeline that produces the molecule to attach (the source).
+    """
+
     n_params = 0
 
     def __init__(self, other_block):
@@ -867,6 +1185,9 @@ class Connect(ChainableBlock):
                 "The connected pipeline did not set a linker atom. "
                 "Ensure FindLinkerAtoms or SetLinkerAtoms is included in that pipeline."
             )
+
+        if _is_reactive(context) and _is_reactive(other_context):
+            return self._connect_reactive(context, other_context)
 
         from buildamol import core
 
@@ -920,6 +1241,153 @@ class Connect(ChainableBlock):
         )
         return out
 
+    @staticmethod
+    def _choose(candidates, target_state, source_state):
+        """Choose one of the ranked candidates using the optimiser params or sampling"""
+        temperature = target_state.temperature
+        pt, ps = target_state.param, source_state.param
+
+        def sample(cands):
+            return _softmax_choice(cands, [c.score for c in cands], temperature)
+
+        if pt is None and ps is None:
+            return sample(candidates)
+
+        if pt is None:
+            t_site = sample(candidates).target_site
+        else:
+            # the target sites that can react, ordered by their best connection
+            t_sites = list({id(c.target_site): c.target_site for c in candidates}.values())
+            t_site = _pick_by_param(t_sites, pt)
+        options = [c for c in candidates if c.target_site is t_site]
+        if ps is None:
+            return sample(options)
+        return _pick_by_param(options, ps)
+
+    def _connect_reactive(self, context: Context, other_context: Context) -> Context:
+        from buildamol.structural.reactivity import remap_site
+
+        reactor = context._reactive.reactor
+        target = context.molecule
+        source = other_context.molecule
+        chosen = self._rank(context, other_context, target, source)
+
+        # always work on a fresh copy of the source (it may be a shared building block)
+        source_copy = source.copy()
+        get = dict(zip(source.get_atoms(), source_copy.get_atoms())).__getitem__
+        s_site = remap_site(chosen.source_site, get)
+        if chosen.target_is_electrophile:
+            chosen = replace(chosen, nucleophile=s_site)
+        else:
+            chosen = replace(chosen, electrophile=s_site)
+
+        # the target is modified in place (so atom references held by the caller stay valid)
+        out = Context()
+        out.molecule = reactor.connect(target, source_copy, chosen)
+        return out
+
+    @staticmethod
+    def _rank(context: Context, other_context: Context, target, source):
+        from buildamol.structural.reactivity import ReactionError
+
+        t_state, s_state = context._reactive, other_context._reactive
+        t_sites = t_state.sites(context)
+        s_sites = s_state.sites(other_context)
+        deterministic = (
+            t_state.param is None
+            and s_state.param is None
+            and (t_state.temperature is None or t_state.temperature <= 0)
+        )
+        candidates = t_state.reactor.rank(
+            target, source, t_sites, s_sites, n=1 if deterministic else None
+        )
+        if not candidates:
+            raise ReactionError(
+                "No compatible reactive sites were found between the attach residues of the "
+                f"target ({[f'{s.reactivity} {s.role}' for s in t_sites]}) and the source "
+                f"({[f'{s.reactivity} {s.role}' for s in s_sites]}). Add a pair to the "
+                "AutoReact used by FindLinkerAtoms(reactor=...) or set the linker atoms explicitly."
+            )
+        return Connect._choose(candidates, t_state, s_state)
+
+    def _connect_reactive_rdkit(self, context: Context, other_context: Context) -> Context:
+        from rdkit import Chem
+
+        t_state, s_state = context._reactive, other_context._reactive
+        chosen = self._rank(context, other_context, t_state.view, s_state.view)
+        logger.info(
+            "Connect (rdkit): %s (target %s %s -> source %s %s, score %.3f)",
+            chosen.rule.label or "link",
+            chosen.target_site.reactivity,
+            chosen.target_site.role,
+            chosen.source_site.reactivity,
+            chosen.source_site.role,
+            chosen.score,
+        )
+
+        mol1, mol2 = context.molecule, other_context.molecule
+        n1 = mol1.GetNumAtoms()
+        rw = Chem.RWMol(Chem.CombineMols(mol1, mol2))
+
+        bonders = []
+        remove = set()
+        for site, state, offset in (
+            (chosen.target_site, t_state, 0),
+            (chosen.source_site, s_state, n1),
+        ):
+            bonder = state.index[site.bonder] + offset
+            bonders.append(bonder)
+            n_h = 0
+            for d in chosen.deletes(site):
+                if d.element.upper() == "H":
+                    n_h += 1
+                else:
+                    remove |= _rdkit_downstream(rw, bonder, state.index[d] + offset)
+            # hydrogens are implicit; explicitly stored ones (e.g. on aromatic N) must be consumed
+            atom = rw.GetAtomWithIdx(bonder)
+            explicit = atom.GetNumExplicitHs()
+            if explicit and n_h:
+                atom.SetNumExplicitHs(max(explicit - n_h, 0))
+
+        bond_types = {
+            1: Chem.BondType.SINGLE,
+            2: Chem.BondType.DOUBLE,
+            3: Chem.BondType.TRIPLE,
+        }
+        rw.AddBond(bonders[0], bonders[1], bond_types[chosen.rule.bond_order])
+        for i in sorted(remove, reverse=True):
+            rw.RemoveAtom(i)
+        Chem.SanitizeMol(rw)
+
+        out = Context()
+        out.molecule = rw.GetMol()
+        out.bam_molecule = self._prune_bam_molecule(
+            context.bam_molecule, sorted(i for i in remove if i < n1)
+        )
+        return out
+
+    @staticmethod
+    def _prune_bam_molecule(bam_mol, removed: list):
+        """
+        Keep the bam reference of the target in sync with the rdkit atom indices
+        after target atoms were removed (the building block itself is not modified).
+        """
+        if bam_mol is None or not removed:
+            return bam_mol
+        heavy = _heavy_atoms(bam_mol)
+        removed = [i for i in removed if i < len(heavy)]
+        if not removed:
+            return bam_mol
+        new = bam_mol.copy()
+        new_heavy = _heavy_atoms(new)
+        atoms = []
+        for i in removed:
+            a = new_heavy[i]
+            atoms.append(a)
+            atoms.extend(h for h in new.get_neighbors(a) if h.element.upper() == "H")
+        new.remove_atoms(*atoms)
+        return new
+
     def _call_rdkit_accelerated(self, context: Context, *args, **kwargs) -> Context:
         if context.linker_atom is None:
             raise ValueError(
@@ -931,6 +1399,9 @@ class Connect(ChainableBlock):
 
         if other_context.linker_atom is None:
             raise ValueError("The connected pipeline did not set a linker atom.")
+
+        if _is_reactive(context) and _is_reactive(other_context):
+            return self._connect_reactive_rdkit(context, other_context)
 
         from rdkit.Chem import RWMol, BondType, SanitizeMol
         from rdkit import Chem

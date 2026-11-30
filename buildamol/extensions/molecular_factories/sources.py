@@ -2,6 +2,18 @@ import numpy as np
 from .base import ChainableBlock, Context
 
 
+def _copy(mol):
+    """
+    Copy a building block, keeping the reactive sites cached on it (see `SiteMap`),
+    so they need not be detected again on every copy.
+    """
+    from buildamol.structural.reactivity import SiteMap
+
+    new = mol.copy()
+    SiteMap.transfer(mol, new)
+    return new
+
+
 class Choice(ChainableBlock):
     """
     Returns a molecule from a list of candidates.
@@ -30,8 +42,10 @@ class Choice(ChainableBlock):
             if self.seed is not None:
                 np.random.seed(self.seed)
             idx = int(np.random.choice(len(self.molecules), p=self.p))
+        mol = self.molecules[idx]
         context = Context()
-        context.molecule = self.molecules[idx].copy()
+        context.molecule = _copy(mol)
+        context.origin = mol
         return context
 
     def _call_rdkit_accelerated(self, *args, **kwargs) -> "Context":
@@ -104,7 +118,8 @@ class Compound(ChainableBlock):
     def _call_buildamol_native(self, *args, **kwargs) -> "Context":
         mol = self._resolve_molecule()
         context = Context()
-        context.molecule = mol.copy() if self.copy else mol
+        context.molecule = _copy(mol) if self.copy else mol
+        context.origin = mol
         return context
 
     def _call_rdkit_accelerated(self, *args, **kwargs) -> "Context":
@@ -160,7 +175,8 @@ class Input(ChainableBlock):
     def _call_buildamol_native(self, *args, **kwargs) -> "Context":
         mol = self._resolve_molecule()
         context = Context()
-        context.molecule = mol.copy() if self.copy else mol
+        context.molecule = _copy(mol) if self.copy else mol
+        context.origin = mol
         return context
 
     def _call_rdkit_accelerated(self, *args, **kwargs) -> "Context":

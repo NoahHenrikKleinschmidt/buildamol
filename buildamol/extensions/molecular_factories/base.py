@@ -207,6 +207,13 @@ class Context:
         self.deleter_atom = None
         self.backend = None
         self.bam_molecule = None  # original bam mol; set by sources in rdkit-accelerated mode
+        # the molecule this context's molecule was copied from (set by sources); used to
+        # cache reactive sites once per building block instead of once per copy
+        self.origin = None
+        # reactive sites of the attach residue, set by FindLinkerAtoms (default mode). If both
+        # contexts carry sites, Connect chooses the connection chemically using AutoReact
+        self.sites = None
+        self._reactive = None
 
 
 class MultiContext:

@@ -284,9 +284,46 @@ class AutoReact:
         -------
         list of Candidate
         """
+        return self.rank(
+            target,
+            source,
+            self.sites(target, residues_target),
+            self.sites(source, residues_source),
+            n=n,
+        )
+
+    def rank(
+        self,
+        target: "core.Molecule",
+        source: "core.Molecule",
+        target_sites: List[Site],
+        source_sites: List[Site],
+        n: int = None,
+    ) -> List[Candidate]:
+        """
+        Rank all possible connections between given reactive sites of two molecules (best first).
+
+        This is the same as `candidates` but uses already detected sites, e.g. a subset of
+        the sites returned by `sites`.
+
+        Parameters
+        ----------
+        target : Molecule
+            The target (first) molecule.
+        source : Molecule
+            The source (second) molecule.
+        target_sites, source_sites : list of Site
+            The reactive sites to consider in each molecule.
+        n : int, optional
+            Only return the `n` best candidates.
+
+        Returns
+        -------
+        list of Candidate
+        """
         limit = n
-        t_sites = self.sites(target, residues_target)
-        s_sites = self.sites(source, residues_source)
+        t_sites = target_sites
+        s_sites = source_sites
 
         # group the sites by reactivity so that only pairs with a rule are visited
         groups = []
@@ -480,7 +517,29 @@ class AutoReact:
             raise ReactionError(
                 "No compatible reactive sites were found between the two molecules"
             )
-        chosen = candidates[candidate]
+        return self.connect(target, source, candidates[candidate])
+
+    def connect(
+        self, target: "core.Molecule", source: "core.Molecule", candidate: Candidate
+    ) -> "core.Molecule":
+        """
+        Connect two molecules in place using a specific candidate (no copies are made).
+
+        The candidate's sites must refer to atoms of exactly these two molecules
+        (e.g. obtained from `candidates` or `rank` on these molecules). The cached sites of
+        the target are updated for the connection.
+
+        Parameters
+        ----------
+        target, source : Molecule
+        candidate : Candidate
+
+        Returns
+        -------
+        Molecule
+            The connected molecule (the target).
+        """
+        chosen = candidate
         t_site, s_site = chosen.target_site, chosen.source_site
         logger.info(
             "AutoReact: %s (target %s %s %s -> source %s %s %s, score %.3f)",
@@ -523,6 +582,7 @@ class AutoReact:
             delete_in_source=[a.id for a in candidate.deletes(s_site)],
             description=candidate.rule.label,
         )
+        before = set(target.get_neighbors(atom1))
         out = core.connect(
             target,
             source,
@@ -534,14 +594,10 @@ class AutoReact:
             use_patch=False,
         )
         if candidate.rule.bond_order > 1:
-            # the source atoms may have been re-parented during the merge,
-            # so we resolve the new partner through the target atom's neighbors
+            # the source atoms may have been re-parented during the merge, and atom ids
+            # are not unique across residues, so the partner is the target atom's new neighbor
             partner = next(
-                (
-                    n
-                    for n in out.get_neighbors(atom1)
-                    if n.id == atom2.id and n.element == atom2.element
-                ),
+                (n for n in out.get_neighbors(atom1) if n not in before),
                 None,
             )
             if partner is None:
