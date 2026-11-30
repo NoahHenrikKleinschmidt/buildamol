@@ -2467,6 +2467,28 @@ class BaseEntity:
         else:
             return set(self.get_atoms("H", by="element"))
 
+    def get_heavy_atoms(
+        self, residue: Union[int, str, tuple, base_classes.Residue] = None
+    ) -> set:
+        """
+        Get all heavy atoms (non-hydrogen atoms) in the molecule or a specific residue.
+
+        Parameters
+        ----------
+        residue
+            The residue to filter by. If None, all heavy atoms in the molecule are returned.
+            This can also be any other atom-containing entity that provides a `get_atoms` method.
+
+        Returns
+        -------
+        set
+            A set of heavy atoms
+        """
+        if residue is not None:
+            return set(a for a in self.get_atoms(residue=residue) if a.element != "H")
+        else:
+            return set(a for a in self.get_atoms() if a.element != "H")
+
     def trans(self, *bond: Union[base_classes.Atom, tuple, base_classes.Bond]):
         """
         Rotate the molecule such that the atoms in the bond are in a trans configuration.
