@@ -546,3 +546,13 @@ def test_operator_uses_default_instance():
         bam.AutoReact.default = original
     out = bam.read_smiles("c1ccccc1") + bam.read_smiles("c1ccccc1")
     assert _formula(out) == {"C": 12, "H": 10}
+
+
+def test_double_bond_goes_to_new_partner_despite_id_clash():
+    # glycine's alpha carbon and acetone's carbonyl carbon are both called "C2";
+    # the imine double bond must be formed with the acetone carbon
+    gly = bam.read_smiles("NCC(=O)O")
+    acetone = bam.read_smiles("CC(=O)C")
+    assert gly.get_atom("C2") is not None and acetone.get_atom("C2") is not None
+    mol = bam.autoreact(gly, acetone)
+    assert mol.to_smiles() == "CC(C)=NCC(=O)O"

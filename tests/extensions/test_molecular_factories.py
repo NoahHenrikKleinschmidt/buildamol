@@ -11,6 +11,7 @@ Coverage:
   - Integration: multi-step pipelines including the oxazolidinone tutorial pattern
 """
 
+import numpy as np
 import pytest
 import buildamol as bam
 
@@ -27,7 +28,6 @@ from buildamol.extensions.molecular_factories.modifiers import (
     SetAttachResidue,
     SetLinkerAtoms,
     Random,
-    Optimize,
 )
 from buildamol.extensions.molecular_factories.optimizer import Optimizer
 
@@ -629,15 +629,47 @@ def test_can_optimize_findlinkeratoms():
         d = sum(g.distance(N, o) for o in Os)
         return len(Os_next_to_N) - 0.1 * d
 
+    # FindLinkerAtoms links chemically by default: the optimiser steers which of the reactive
+    # sites are connected (an amine N may e.g. be alkylated by one of B's alcohols,
+    # but N-O bonds are never formed)
     pipeline = (
         Compound(A) | FindLinkerAtoms() | Connect(Compound(B) | FindLinkerAtoms())
     )
+    np.random.seed(0)
     optimizer = Optimizer(pipeline, score)
-    optimizer.run(strategy="swarm", steps=30, population=3)
+    optimizer.run(strategy="swarm", steps=30, population=6)
     top_results = optimizer.top(n=10)
 
-    smi = "CC[C@H](O)C[C@@](C)(O)ON[C@@H](CC)C[C@H](C)O"
+    # the best achievable solution: N-alkylation at B's geminal diol carbon,
+    # which leaves one O next to the new C-N bond
+    smi = "CCC(O)CC(C)(O)NC(CC)CC(C)O"
     assert any(mol.to_smiles() == smi for mol in top_results)
+    for mol in top_results:
+        N = mol.get_atoms("N", by="element")[0]
+        assert not any(a.element == "O" for a in N.get_neighbors())
+
+
+def test_can_optimize_findlinkeratoms_any():
+    """The pre-reactivity behaviour (any H-bearing atom) is still available with how="any"."""
+
+    A = bam.read_smiles("CC(O)CC(N)CC")
+    B = bam.read_smiles("CC(O)(O)CC(O)CC")
+
+    def score(mol):
+        N = mol.get_atoms("N", by="element")[0]
+        return len(N.get_neighbors(filter=lambda a: a.element == "O"))
+
+    pipeline = (
+        Compound(A)
+        | FindLinkerAtoms("any")
+        | Connect(Compound(B) | FindLinkerAtoms("any"))
+    )
+    np.random.seed(0)
+    optimizer = Optimizer(pipeline, score)
+    optimizer.run(strategy="swarm", steps=30, population=6)
+    top = optimizer.top(n=1)[0]
+    # an N-O bond is only possible when linking arbitrary atoms
+    assert score(top) == 1
 
     # top = top_results[0]
     # assert (
@@ -668,13 +700,13 @@ def test_can_optimize_random_modify(ethane):
     Op.run(strategy="random", steps=10)
     top_results = Op.top(n=5)
 
-    import matplotlib.pyplot as plt
+    # import matplotlib.pyplot as plt
 
-    fig, axs = plt.subplots(1, 5, figsize=(12, 3))
-    for i, mol in enumerate(top_results):
-        axs[i].imshow(mol.draw2d().draw())
-        axs[i].set_title(f"Score: {score(mol):.2f}")
-        axs[i].axis("off")
+    # fig, axs = plt.subplots(1, 5, figsize=(12, 3))
+    # for i, mol in enumerate(top_results):
+    #     axs[i].imshow(mol.draw2d().draw())
+    #     axs[i].set_title(f"Score: {score(mol):.2f}")
+    #     axs[i].axis("off")
 
-    fig.tight_layout()
-    plt.show()
+    # fig.tight_layout()
+    # plt.show()
