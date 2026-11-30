@@ -395,6 +395,27 @@ class Site:
         )
 
 
+def remap_site(site: Site, get) -> Site:
+    """
+    Get the same site with its atoms replaced (e.g. by the corresponding atoms of a molecule copy).
+
+    Parameters
+    ----------
+    site : Site
+    get : callable
+        Maps an atom of the site's molecule to the new atom.
+    """
+    return Site(
+        site.reactivity,
+        site.role,
+        get(site.bonder),
+        tuple(map(get, site.deletes)),
+        site.score,
+        tuple(map(get, site.footprint)),
+        site.leaving_hydrogens,
+    )
+
+
 class Perception:
     """
     A lightweight, cached view on a molecule's graph used for reactive site detection.
@@ -1516,30 +1537,47 @@ class SiteMap:
         b = list(copy.get_atoms())
         if len(a) != len(b):
             raise ValueError("The copy does not have the same atoms as the original")
-        mapping = dict(zip(a, b))
-        mol = copy
+        get = dict(zip(a, b)).__getitem__
         new = SiteMap(None, self.reactivities, ordered=True)
-        get = mapping.__getitem__
         matches = []
         for m in self.matches:
-            sites = tuple(
-                Site(
-                    s.reactivity,
-                    s.role,
-                    get(s.bonder),
-                    tuple(map(get, s.deletes)),
-                    s.score,
-                    tuple(map(get, s.footprint)),
-                    s.leaving_hydrogens,
-                )
-                for s in m.sites
-            )
+            sites = tuple(remap_site(s, get) for s in m.sites)
             matches.append(
                 _Match(m.r_idx, get(m.center), frozenset(map(get, m.footprint)), sites, m.seq)
             )
         new.matches = matches
-        new.signature = _graph_signature(mol)
+        new.signature = _graph_signature(copy)
         return new
+
+    @classmethod
+    def transfer(cls, original, copy) -> int:
+        """
+        Transfer all maps cached on a molecule onto an (unmodified) copy of it.
+
+        Use this after `Molecule.copy` (which does not carry the cache over) when the copy will be
+        scanned for reactive sites again, e.g. when the same building block is copied many times.
+
+        Parameters
+        ----------
+        original : Molecule
+            The molecule whose cached maps should be transferred.
+        copy : Molecule
+            An unmodified copy of it.
+
+        Returns
+        -------
+        int
+            The number of transferred maps.
+        """
+        store = cls._store(original)
+        if not store:
+            return 0
+        n = 0
+        for smap in list(store.values()):
+            if smap.is_valid(original):
+                smap.copy_to(original, copy).store(copy)
+                n += 1
+        return n
 
     def update(self, mol, seeds) -> "SiteMap":
         """
