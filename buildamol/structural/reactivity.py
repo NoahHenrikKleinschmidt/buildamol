@@ -1110,23 +1110,47 @@ class CH(Reactivity):
     electrophile_linker = nucleophile_linker
 
 
+_DEFAULT_REACTIVITIES = [
+    Carboxyl,
+    Ester,
+    Amide,
+    Phosphate,
+    Aldehyde,
+    Ketone,
+    Thiol,
+    Amine,
+    Hydroxyl,
+    AlkylHalide,
+    CH,
+]
+
+
 def default_reactivities() -> list:
     """
     Get (new instances of) the default reactivities used for automatic site detection.
     """
-    return [
-        Carboxyl(),
-        Ester(),
-        Amide(),
-        Phosphate(),
-        Aldehyde(),
-        Ketone(),
-        Thiol(),
-        Amine(),
-        Hydroxyl(),
-        AlkylHalide(),
-        CH(),
-    ]
+    return [r() for r in _DEFAULT_REACTIVITIES]
+
+
+def add_reactivity(reactivity: Reactivity):
+    """
+    Add a new reactivity to the default reactivities.
+    """
+    if isinstance(reactivity, type):
+        r = reactivity()
+        if not isinstance(r, Reactivity):
+            raise TypeError(f"Expected a Reactivity instance, got {type(r)}")
+    elif isinstance(reactivity, Reactivity):
+        reactivity = type(reactivity)
+    else:
+        raise TypeError(
+            f"Expected a Reactivity instance or subclass, got {type(reactivity)}"
+        )
+
+    _DEFAULT_REACTIVITIES.append(reactivity)
+
+    global _DEFAULT_ORDERED
+    _DEFAULT_ORDERED = None
 
 
 def order_reactivities(reactivities: list) -> list:
@@ -1256,7 +1280,9 @@ def _scan(mol, reactivities, ctx, retained=()):
             new = _linker_based_sites(reactivity, mol, ctx.atoms, claimed)
             for seq, s in enumerate(new):
                 claimed.update(s.footprint)
-                matches.append(_Match(r_idx, s.bonder, frozenset(s.footprint), (s,), seq))
+                matches.append(
+                    _Match(r_idx, s.bonder, frozenset(s.footprint), (s,), seq)
+                )
             continue
 
         new_claims = set()
@@ -1425,7 +1451,14 @@ class SiteMap:
     >>> smap = smap.update(mol, seeds=[...])  # only re-scan around the seeds
     """
 
-    __slots__ = ("reactivities", "matches", "signature", "incremental", "margin", "_sites")
+    __slots__ = (
+        "reactivities",
+        "matches",
+        "signature",
+        "incremental",
+        "margin",
+        "_sites",
+    )
 
     def __init__(self, mol=None, reactivities=None, ordered=False):
         if reactivities is None:
@@ -1543,7 +1576,13 @@ class SiteMap:
         for m in self.matches:
             sites = tuple(remap_site(s, get) for s in m.sites)
             matches.append(
-                _Match(m.r_idx, get(m.center), frozenset(map(get, m.footprint)), sites, m.seq)
+                _Match(
+                    m.r_idx,
+                    get(m.center),
+                    frozenset(map(get, m.footprint)),
+                    sites,
+                    m.seq,
+                )
             )
         new.matches = matches
         new.signature = _graph_signature(copy)
@@ -1618,7 +1657,9 @@ class SiteMap:
 
         # removed atoms are only reachable through the seeds, so groups that lost atoms
         # are either centered on a removed atom or lie within the dirty region
-        retained = [m for m in self.matches if m.center not in dirty and m.center in adj]
+        retained = [
+            m for m in self.matches if m.center not in dirty and m.center in adj
+        ]
         self.matches = _scan(mol, self.reactivities, Perception(mol, dirty), retained)
         self.signature = _graph_signature(mol)
         return self

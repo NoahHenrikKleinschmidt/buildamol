@@ -26,6 +26,7 @@ from buildamol.structural.reactivity import (
     SiteMap,
     detect_sites,
     order_reactivities,
+    Reactivity,
 )
 
 logger = logging.getLogger(__name__)
@@ -87,6 +88,103 @@ DEFAULT_PAIRS: Dict[Tuple[str, str], PairRule] = _rules(
 """
 The default pairing table: (nucleophile name, electrophile name) -> PairRule.
 """
+
+
+def _reactivity_name(obj):
+    if isinstance(obj, Reactivity):
+        return obj.__class__.__name__
+    return obj
+
+
+def get_pair_score(nucleophile: str, electrophile: str) -> float:
+    """
+    Get the score for a given nucleophile-electrophile pair from the default pairs.
+
+    Parameters
+    ----------
+    nucleophile : str
+        The name of the nucleophile Reactivity
+    electrophile : str
+        The name of the electrophile Reactivity
+
+    Returns
+    -------
+    float
+        The score for the pair, or 0.0 if the pair is not found.
+    """
+    nucleophile = _reactivity_name(nucleophile)
+    electrophile = _reactivity_name(electrophile)
+    rule = DEFAULT_PAIRS.get((nucleophile, electrophile))
+    return rule.score if rule else 0.0
+
+
+def set_pair_score(nucleophile: str, electrophile: str, score: float):
+    """
+    Set the score for a given nucleophile-electrophile pair in the default pairs.
+
+    Parameters
+    ----------
+    nucleophile : str
+        The name of the nucleophile Reactivity
+    electrophile : str
+        The name of the electrophile Reactivity
+    score : float
+        The new score for the pair.
+    """
+    global DEFAULT_PAIRS
+    nucleophile = _reactivity_name(nucleophile)
+    electrophile = _reactivity_name(electrophile)
+    rule = DEFAULT_PAIRS.get((nucleophile, electrophile))
+    if rule is not None:
+        DEFAULT_PAIRS[(nucleophile, electrophile)] = PairRule(
+            score=score,
+            bond_order=rule.bond_order,
+            label=rule.label,
+            fallback=rule.fallback,
+        )
+    else:
+        raise ValueError(
+            f"No existing rule found for pair ({nucleophile}, {electrophile})"
+        )
+
+
+def add_pair(
+    nucleophile: str,
+    electrophile: str,
+    score: float,
+    bond_order: int = 1,
+    label: str = "",
+    fallback: bool = False,
+):
+    """
+    Add a new nucleophile-electrophile pair to the default pairs.
+
+    Parameters
+    ----------
+    nucleophile : str
+        The name of the nucleophile Reactivity
+    electrophile : str
+        The name of the electrophile Reactivity
+    score : float
+        The score for the pair.
+    bond_order : int, optional
+        The bond order for the pair (default is 1).
+    label : str, optional
+        The label for the pair (default is an empty string).
+    fallback : bool, optional
+        Whether this is a fallback rule (default is False).
+    """
+    global DEFAULT_PAIRS
+    nucleophile = _reactivity_name(nucleophile)
+    electrophile = _reactivity_name(electrophile)
+    DEFAULT_PAIRS[(nucleophile, electrophile)] = PairRule(
+        score=score,
+        bond_order=bond_order,
+        label=label,
+        fallback=fallback,
+    )
+
+    AutoReact.default = AutoReact()
 
 
 @dataclass(frozen=True)
@@ -643,4 +741,13 @@ def autoreact(target, source, **kwargs) -> "core.Molecule":
     return AutoReact.default(target, source, **kwargs)
 
 
-__all__ = ["AutoReact", "PairRule", "Candidate", "DEFAULT_PAIRS", "autoreact"]
+__all__ = [
+    "AutoReact",
+    "PairRule",
+    "Candidate",
+    "DEFAULT_PAIRS",
+    "autoreact",
+    "set_pair_score",
+    "get_pair_score",
+    "add_pair",
+]
