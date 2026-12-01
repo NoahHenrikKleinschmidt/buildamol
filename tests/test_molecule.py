@@ -1441,20 +1441,20 @@ def test_ferrocynyl():
     phos = bam.read_smiles("[P](=S)([Cl])([Cl])[Cl]")
     phos.rename_residue(1, "PHO")
 
-    link2 = bam.linkage("N2", "P1", None, ["CL1"])
+    link2 = bam.linkage("N2", "P1", None, ["Cl3"])
     link3 = bam.linkage("C4", "C1")
 
     per1 = phenol % link3 + (linker % link2 + phos) @ 1
 
-    link4 = bam.linkage("O1", "P1", None, ["CL1"])
+    link4 = bam.linkage("O1", "P1", delete_in_source=["Cl3"])
 
     per2 = per1 % link4 + phos
 
-    link5 = bam.linkage("P1", "O1", ["CL2"], None)
+    link5 = bam.linkage("P1", "O1", ["Cl5"], None)
 
-    per2 = per2 % link5 + per1
+    per2 = per2 % link5 @ -1 + per1
 
-    link6 = bam.linkage("P1", "N2", ["CL3"])
+    link6 = bam.linkage("P1", "N2", ["Cl4"])
     per3 = per2.attach(linker, link6, at_residue=4, inplace=False)
     if base.ALLOW_VISUAL:
         per3.show()
@@ -2588,9 +2588,24 @@ def test_infer_bonds_for_atoms():
 
 
 def test_infer_bonds_for_atoms_with_orders():
+    # NOTE: There is technically a problem with this test
+    # since the second C-C bond next to the carbonyl group
+    # is open to interpretation. It will always be planar and thus
+    # in the absence of hydrogens, which we're currently not adding to the
+    # set of atoms to consider inside the infer-bonds, the atoms literally
+    # cannot be told apart from C-C or C=C. Only adding the hydrogens will
+    # make the case clear.
     mol = bam.read_smiles("CC(=O)CC")
     mol.bonds = []
     atoms = mol.get_atoms("C", by="element") + mol.get_atoms("O", by="element")
+    mol.infer_bonds_for_atoms(atoms, infer_bond_orders=True)
+    assert mol.count_bonds() == len(atoms) - 1
+    assert sum(1 for i in mol.get_double_bonds()) > 1
+
+    # when adding just the H1X atoms we can check though if
+    # the C-C is now correctly identified as a single bond
+    mol.bonds = []
+    atoms += mol.get_atoms(filter=lambda x: x.name.startswith("H1"))
     mol.infer_bonds_for_atoms(atoms, infer_bond_orders=True)
     assert mol.count_bonds() == len(atoms) - 1
     assert sum(1 for i in mol.get_double_bonds()) == 1
@@ -2852,7 +2867,7 @@ def test_collapse_chains():
 
 def test_reversed_linkage_stitch():
     mol1 = bam.Molecule.from_compound("GLC")
-    mol2 = bam.Molecule.from_smiles("CCN")
+    mol2 = bam.Molecule.from_smiles("CCN").autolabel()
 
     b14_link = bam.linkage("N1", "O4")
     out_fwd = bam.connect(mol2, mol1, b14_link)
@@ -3306,9 +3321,7 @@ def test_to_numpy():
 
 def _brute_force_within(mol, anchor, distance):
     coord = anchor if isinstance(anchor, np.ndarray) else anchor.coord
-    return {
-        a for a in mol.get_atoms() if np.linalg.norm(a.coord - coord) <= distance
-    }
+    return {a for a in mol.get_atoms() if np.linalg.norm(a.coord - coord) <= distance}
 
 
 def test_get_atoms_within_single_anchor():
@@ -3362,3 +3375,107 @@ def test_get_atoms_within_bad_anchor():
         mol.get_atoms_within("C1", 3.0)
     with pytest.raises(ValueError):
         mol.get_atoms_within(np.zeros((2, 2)), 3.0)
+
+
+# ---------------------------------------------------------------------------
+# mol.cycles interface
+# ---------------------------------------------------------------------------
+
+
+def test_cycles_import_and_property():
+    import buildamol.core.cycles as cycles
+
+    mol = bam.read_smiles("Cc1ccccc1")
+    assert isinstance(mol.cycles, cycles.Cycles)
+    assert mol.cycles.molecule is mol
+
+
+def test_cycles_forwards():
+    # toluene: C1 is the methyl, C2..C7 the ring (C2 is ipso)
+    mol = bam.read_smiles("Cc1ccccc1")
+    cycles = mol.cycles.get_cycles()
+    assert len(cycles) == 1
+    assert {a.id for a in cycles[0]} == {"C2", "C3", "C4", "C5", "C6", "C7"}
+
+    # works with atom objects, ids and serial numbers alike
+    ring_atom = mol.get_atom("C2")
+    assert mol.cycles.in_cycle(ring_atom)
+    assert mol.cycles.in_cycle("C2")
+    assert mol.cycles.in_cycle(ring_atom.serial_number)
+    assert not mol.cycles.in_cycle("C1")
+
+    assert mol.cycles.in_same_cycle("C2", "C5")
+    assert not mol.cycles.in_same_cycle("C1", "C2")
+
+    assert {a.id for a in mol.cycles.get_cycle_atoms("C3")} == {
+        "C2",
+        "C3",
+        "C4",
+        "C5",
+        "C6",
+        "C7",
+    }
+    assert mol.cycles.get_cycle_atoms("C1") == []
+
+
+def test_cycles_ortho_meta_para_benzene_ring():
+    mol = bam.read_smiles("Cc1ccccc1")
+    ids = lambda atoms: {a.id for a in atoms}
+
+    assert ids(mol.cycles.get_ortho_atoms("C2")) == {"C3", "C7"}
+    assert ids(mol.cycles.get_meta_atoms("C2")) == {"C4", "C6"}
+    assert ids(mol.cycles.get_para_atoms("C2")) == {"C5"}
+
+    # same result when passing the Atom object
+    atom = mol.get_atom("C2")
+    assert ids(mol.cycles.get_para_atoms(atom)) == {"C5"}
+
+    # substituent / hydrogens are never ortho/meta/para ring members
+    for getter in (
+        mol.cycles.get_ortho_atoms,
+        mol.cycles.get_meta_atoms,
+        mol.cycles.get_para_atoms,
+    ):
+        assert all(a.element != "H" for a in getter("C2"))
+        assert "C1" not in ids(getter("C2"))
+        # non-ring atom -> nothing
+        assert getter("C1") == []
+
+
+def test_cycles_ortho_meta_para_small_ring():
+    # cyclopentane: no para position exists
+    mol = bam.read_smiles("C1CCCC1")
+    assert len(mol.cycles.get_ortho_atoms("C1")) == 2
+    assert len(mol.cycles.get_meta_atoms("C1")) == 2
+    assert mol.cycles.get_para_atoms("C1") == []
+
+
+def test_cycles_ortho_meta_para_fused_rings():
+    # naphthalene: C4 and C9 are the fusion atoms, ring A = C1 C2 C3 C4 C9 C10
+    mol = bam.read_smiles("c1ccc2ccccc2c1")
+    ids = lambda atoms: {a.id for a in atoms}
+
+    assert ids(mol.cycles.get_ortho_atoms("C1")) == {"C2", "C10"}
+    assert ids(mol.cycles.get_meta_atoms("C1")) == {"C3", "C9"}
+    assert ids(mol.cycles.get_para_atoms("C1")) == {"C4"}
+
+    # a fusion atom collects positions from both rings
+    assert ids(mol.cycles.get_ortho_atoms("C4")) == {"C3", "C5", "C9"}
+
+
+def test_cycles_bridged_ring():
+    # norbornane: the cycle basis consists of the two five-membered rings,
+    # in each of which the two bridgeheads sit 1,3 (meta) to each other
+    mol = bam.read_smiles("C1CC2CCC1C2")
+    assert sorted(len(c) for c in mol.cycles.get_cycles()) == [5, 5]
+    heavy = [a for a in mol.get_atoms() if a.element == "C"]
+    bridgeheads = [
+        a
+        for a in heavy
+        if len([n for n in mol.get_neighbors(a) if n.element == "C"]) == 3
+    ]
+    assert len(bridgeheads) == 2
+    b1, b2 = bridgeheads
+    assert b2 in mol.cycles.get_meta_atoms(b1)
+    assert b2 not in mol.cycles.get_ortho_atoms(b1)
+    assert mol.cycles.get_para_atoms(b1) == []

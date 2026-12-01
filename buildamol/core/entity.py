@@ -20,6 +20,7 @@ import buildamol.structural as structural
 import buildamol.utils as utils
 import buildamol.graphs as graphs
 import buildamol.resources as resources
+import buildamol.core.cycles as cycles
 
 
 class BaseEntity:
@@ -751,6 +752,13 @@ class BaseEntity:
         The total charge of the molecule
         """
         return sum(a.charge for a in self.get_atoms())
+
+    @property
+    def cycles(self):
+        """
+        Cycles interaction interface
+        """
+        return cycles.Cycles(self)
 
     def formula(self, as_string: bool = True):
         """
