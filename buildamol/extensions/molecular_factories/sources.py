@@ -32,16 +32,20 @@ class Choice(ChainableBlock):
 
     @property
     def param_bounds(self) -> list:
-        return [(0, len(self.molecules) - 1)]
+        return [(0, len(self.molecules))]
+
+    def _trace_label(self):
+        return f"Choice({len(self.molecules)} options)"
 
     def _call_buildamol_native(self, *args, **kwargs) -> "Context":
         param = self._next_param()
         if param is not None:
-            idx = int(param) % len(self.molecules)
+            idx = min(int(param), len(self.molecules) - 1)
         else:
             if self.seed is not None:
                 np.random.seed(self.seed)
-            idx = int(np.random.choice(len(self.molecules), p=self.p))
+            idx = np.random.choice(len(self.molecules), p=self.p)
+        self._note(f"option {idx}")
         mol = self.molecules[idx]
         context = Context()
         context.molecule = _copy(mol)
@@ -50,13 +54,15 @@ class Choice(ChainableBlock):
 
     def _call_rdkit_accelerated(self, *args, **kwargs) -> "Context":
         from .base import _bam_to_rdkit_2d
+
         param = self._next_param()
         if param is not None:
-            idx = int(param) % len(self.molecules)
+            idx = min(int(param), len(self.molecules) - 1)
         else:
             if self.seed is not None:
                 np.random.seed(self.seed)
-            idx = int(np.random.choice(len(self.molecules), p=self.p))
+            idx = np.random.choice(len(self.molecules), p=self.p)
+        self._note(f"option {idx}")
         bam_mol = self.molecules[idx]
         context = Context()
         context.bam_molecule = bam_mol
@@ -99,6 +105,13 @@ class Compound(ChainableBlock):
         self.copy = copy
         self.param = param
 
+    def _trace_label(self):
+        from .trace import _short
+
+        if self.param is not None:
+            return f"Compound(param={self.param!r})"
+        return f"Compound({_short(getattr(self.molecule, 'id', '?'), 20)})"
+
     def _resolve_molecule(self):
         """Return the molecule to use, checking for a named-input override."""
         mol = self.molecule
@@ -124,6 +137,7 @@ class Compound(ChainableBlock):
 
     def _call_rdkit_accelerated(self, *args, **kwargs) -> "Context":
         from .base import _bam_to_rdkit_2d
+
         mol = self._resolve_molecule()
         context = Context()
         context.bam_molecule = mol
@@ -163,6 +177,9 @@ class Input(ChainableBlock):
         self.name = name
         self.copy = copy
 
+    def _trace_label(self):
+        return f"Input({self.name!r})"
+
     def _resolve_molecule(self):
         mol = self._get_input(self.name)
         if mol is None:
@@ -181,6 +198,7 @@ class Input(ChainableBlock):
 
     def _call_rdkit_accelerated(self, *args, **kwargs) -> "Context":
         from .base import _bam_to_rdkit_2d
+
         mol = self._resolve_molecule()
         context = Context()
         context.bam_molecule = mol

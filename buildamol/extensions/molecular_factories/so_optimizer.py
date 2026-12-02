@@ -8,10 +8,12 @@ the pipeline's parameter space using random search, PSO, or a scipy minimiser.
 import numpy as np
 
 from .base import ChainableBlock
+from .failures import FailureRecording
+from . import trace as _tr
 from buildamol.utils.auxiliary import progress_bar
 
 
-class SOOptimizer:
+class SOOptimizer(FailureRecording):
     """
     Optimise a stochastic pipeline by searching its discrete/continuous
     parameter space toward a single scalar objective.
@@ -29,6 +31,11 @@ class SOOptimizer:
         ordered batch and must return one score per molecule.
     n_workers : int
         Default number of parallel threads for pipeline execution and scoring.
+    record_failures : bool or int
+        Keep the evaluations that raised an error (in the pipeline or the scoring) in
+        ``failures``, each with its parameter vector, the error and the trace of the run;
+        ``failure_summary()`` shows where and why runs failed. An int keeps at most that many.
+        By default failures are only counted (``n_failures``) and the search goes on.
 
     Examples
     --------
@@ -43,6 +50,7 @@ class SOOptimizer:
         scoring_fn=None,
         n_workers: int = 1,
         scoring_batch_fn=None,
+        record_failures=False,
     ):
         if scoring_fn is None and scoring_batch_fn is None:
             raise ValueError("provide scoring_fn or scoring_batch_fn")
@@ -52,6 +60,7 @@ class SOOptimizer:
         self.n_workers = n_workers
         self._results: list[tuple[float, object, object]] = []
         self._executor = None
+        self._init_failures(record_failures)
 
     # ── public interface ──────────────────────────────────────────────────────
 
@@ -185,11 +194,13 @@ class SOOptimizer:
             else:
                 raise ValueError("no scoring function configured")
             return float(score), mol, stored_params
-        except Exception:
+        except Exception as error:
+            self._failed(params, "scoring", error, _tr.last())
             return None
 
     def _generate(self, params):
         ChainableBlock._inject_params(params)
+        _tr.forget_last()
         try:
             ctx = self.pipeline()
             mol = ctx.molecule
@@ -197,7 +208,8 @@ class SOOptimizer:
                 np.array(params) if params is not None and len(params) else None
             )
             return mol, stored_params
-        except Exception:
+        except Exception as error:
+            self._failed(params, "pipeline", error, _tr.last())
             return None
         finally:
             ChainableBlock._clear_params()
@@ -224,7 +236,9 @@ class SOOptimizer:
                 scores = [self.scoring_fn(molecule) for molecule in molecules]
             if len(scores) != len(molecules):
                 raise ValueError("batch scorer must return one score per molecule")
-        except Exception:
+        except Exception as error:
+            for index, _ in valid:
+                self._failed(params_list[index], "scoring", error)
             return [None] * len(params_list)
 
         results = [None] * len(params_list)

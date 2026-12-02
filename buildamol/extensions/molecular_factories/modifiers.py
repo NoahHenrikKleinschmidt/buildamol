@@ -6,6 +6,7 @@ from dataclasses import dataclass, replace
 import numpy as np
 
 from .base import ChainableBlock, Context
+from .trace import atom_label, _callable_name
 import inspect
 
 logger = logging.getLogger(__name__)
@@ -27,8 +28,19 @@ def _softmax_choice(items, scores, temperature):
 
 
 def _pick_by_param(items, param):
-    """Map an optimiser parameter in ``[0, 1]`` onto an item of a list."""
-    return items[int(param * len(items)) % len(items)]
+    """
+    Map an optimiser parameter in ``[0, 1]`` onto an item of a list.
+
+    Clamped at the top rather than wrapped, matching ``Choice``. The two
+    differ only at ``param == 1.0``, and there the difference matters: ``%``
+    sends the top of the range back to item 0, so the highest parameter value
+    an optimiser can propose selects the *first* item. That makes the last item
+    unreachable for any caller that cannot propose a value strictly below 1,
+    and it is silent -- a plausible item comes back either way.
+    """
+    if not items:
+        raise ValueError("cannot pick from an empty list of items")
+    return items[min(int(param * len(items)), len(items) - 1)]
 
 
 def _is_unmodified_copy(original, copy) -> bool:
@@ -52,7 +64,8 @@ def _bam_matches_rdkit(bam_mol, rdmol) -> bool:
     if len(heavy) != rdmol.GetNumAtoms():
         return False
     if any(
-        a.element.upper() != b.GetSymbol().upper() for a, b in zip(heavy, rdmol.GetAtoms())
+        a.element.upper() != b.GetSymbol().upper()
+        for a, b in zip(heavy, rdmol.GetAtoms())
     ):
         return False
     n_bonds = sum(
@@ -139,6 +152,9 @@ class Modify(ChainableBlock):
             for p in sig.parameters.values()
         )
 
+    def _trace_label(self):
+        return f"Modify({_callable_name(self.func)})"
+
     def _call_default(self, context: Context, *args, **kwargs) -> Context:
         from rdkit.Chem import rdchem
         from buildamol.core import Molecule
@@ -201,16 +217,19 @@ class Random(ChainableBlock):
     def param_bounds(self) -> list:
         return [(0.0, 1.0)] + self.block.param_bounds
 
+    def _trace_label(self):
+        return f"Random(p={self.p:g})"
+
     def _call_default(self, context: Context, *args, **kwargs) -> Context:
         param = self._next_param()
         apply = (param > 0.5) if param is not None else (_random.random() < self.p)
+        self._outcome("applied" if apply else "skipped")
 
         if apply:
             return self.block(context, *args, **kwargs)
 
         # Consume the inner block's params so downstream blocks stay aligned.
-        for _ in range(self.block.total_params()):
-            self._next_param()
+        self._skip_params(self.block.total_params(), "block not applied")
         return context
 
 
@@ -282,18 +301,20 @@ class Branch(ChainableBlock):
             return bool(self.condition(context.molecule))
         return bool(self.condition(context))
 
+    def _trace_label(self):
+        return f"Branch({_callable_name(self.condition)})"
+
     def _call_default(self, context: Context, *args, **kwargs) -> Context:
         take_true = self._evaluate_condition(context)
+        self._outcome(take_true)
 
         # Params are always consumed in the fixed order [if_true, if_false]
         # so that the vector layout does not depend on the branch taken.
         if take_true:
             context = self.if_true(context, *args, **kwargs)
-            for _ in range(self._false_params()):
-                self._next_param()
+            self._skip_params(self._false_params(), "if_false not taken")
         else:
-            for _ in range(self.if_true.total_params()):
-                self._next_param()
+            self._skip_params(self.if_true.total_params(), "if_true not taken")
             if self.if_false is not None:
                 context = self.if_false(context, *args, **kwargs)
         return context
@@ -306,6 +327,9 @@ class SetAttachResidue(ChainableBlock):
 
     def __init__(self, residue):
         self.residue = residue
+
+    def _trace_label(self):
+        return f"SetAttachResidue({_callable_name(self.residue)})"
 
     def _call_buildamol_native(self, context: Context, *args, **kwargs) -> Context:
         if callable(self.residue):
@@ -363,6 +387,14 @@ class SetLinkerAtoms(ChainableBlock):
         self.delete = delete
         self.mol_type = mol
         self.needs_conformer = needs_conformer
+
+    def _trace_label(self):
+        parts = [
+            f"{key}={_callable_name(value)}"
+            for key, value in (("link", self.link), ("delete", self.delete))
+            if value is not None
+        ]
+        return f"SetLinkerAtoms({', '.join(parts)})"
 
     # ── mol-type resolution helpers ───────────────────────────────────────────
 
@@ -425,16 +457,31 @@ class SetLinkerAtoms(ChainableBlock):
         if isinstance(val, int):
             if mol_kind == "buildamol":
                 residue = getattr(working_mol, "get_attach_residue", lambda: None)()
-                return working_mol.get_atom(val, residue=residue)
-            return val  # rdkit atom index — pass through
+                atom = working_mol.get_atom(val, residue=residue)
+                if atom is None:
+                    raise ValueError(
+                        f"Atom {val} not found in molecule's attach_residue ({residue}). Double check the atom query or the specified attach residue."
+                    )
+                return atom
+            elif mol_kind == "rdkit":
+                atom = working_mol.GetAtomWithIdx(val)
+                if atom is None:
+                    raise ValueError(f"Atom index {val} not found in RDKit molecule")
+                return atom
         # string atom name / id
         if mol_kind == "buildamol":
             residue = getattr(working_mol, "get_attach_residue", lambda: None)()
-            return working_mol.get_atom(val, residue=residue)
-        raise ValueError(
-            f"SetLinkerAtoms: cannot resolve atom {val!r} by name in rdkit mode. "
-            "Use mol='buildamol' or pass a callable."
-        )
+            atom = working_mol.get_atom(val, residue=residue)
+            if atom is None:
+                raise ValueError(
+                    f"Atom {val} not found in molecule's attach_residue ({residue}). Double check the atom query or the specified attach residue."
+                )
+            return atom
+        elif mol_kind == "rdkit":
+            raise ValueError(
+                f"SetLinkerAtoms: cannot resolve atom {val!r} by name in rdkit mode. "
+                "Use mol='buildamol' or pass a callable."
+            )
 
     def _to_context_linker(self, raw, mol_kind, bam_ref, context):
         """Map a raw callable result to the linker representation for *context.molecule*.
@@ -604,6 +651,41 @@ class FindLinkerAtoms(ChainableBlock):
             raise ValueError(
                 f"Invalid how: {how!r}. Must be one of {self._allowed_how} or a callable."
             )
+
+    def _trace_label(self):
+        how = self._raw_how
+        if how is None:
+            return "FindLinkerAtoms(reactive)"
+        if callable(how):
+            return f"FindLinkerAtoms({_callable_name(how)})"
+        return f"FindLinkerAtoms({how!r})"
+
+    def _trace_sites(self, sites, chosen, label=lambda a: atom_label(a)):
+        """Report the sites the block chose between (most reactive first)"""
+        if not self._tracing:
+            return
+        # sites that differ only in the hydrogen they delete are shown once
+        groups = {}
+        for s in sorted(sites, key=lambda s: -s.score):
+            key = (s.reactivity, s.bonder, round(s.score, 2))
+            group = groups.setdefault(key, [0, False])
+            group[0] += 1
+            group[1] = group[1] or s is chosen
+        shown = []
+        for (reactivity, bonder, score), (count, picked) in list(groups.items())[:8]:
+            text = f"{reactivity} {label(bonder)} {score:.2f}" + (
+                f" x{count}" if count > 1 else ""
+            )
+            shown.append(f"[{text}]" if picked else text)
+        more = f", … (+{len(groups) - 8})" if len(groups) > 8 else ""
+        self._note(f"{len(sites)} sites: {', '.join(shown)}{more}", detail=True)
+
+    def _trace_candidates(self, atoms, chosen, label):
+        if not self._tracing:
+            return
+        shown = [f"[{label(a)}]" if a is chosen else label(a) for a in atoms[:12]]
+        more = f", … (+{len(atoms) - 12})" if len(atoms) > 12 else ""
+        self._note(f"{len(atoms)} candidates: {', '.join(shown)}{more}", detail=True)
 
     @property
     def is_reactive(self) -> bool:
@@ -842,6 +924,7 @@ class FindLinkerAtoms(ChainableBlock):
             )
 
         site, param = self._pick_site(sites)
+        self._trace_sites(sites, site)
         context.linker_atom = site.bonder
         context.deleter_atom = site.deletes[0] if site.deletes else None
         context.sites = sites
@@ -860,7 +943,9 @@ class FindLinkerAtoms(ChainableBlock):
     def _pick_site(self, sites):
         """Pick one of the sites (optimised or sampled); returns the site and the consumed parameter"""
         param = self._next_param()
-        ranked = sorted(sites, key=lambda s: -s.score)  # stable: detection order breaks ties
+        ranked = sorted(
+            sites, key=lambda s: -s.score
+        )  # stable: detection order breaks ties
         if param is not None:
             return _pick_by_param(ranked, param), param
         return (
@@ -898,6 +983,7 @@ class FindLinkerAtoms(ChainableBlock):
             raise ValueError("No reactive sites found in the molecule.")
 
         site, param = self._pick_site(sites)
+        self._trace_sites(sites, site, lambda a: atom_label(index[a], context.molecule))
         context.linker_atom = index[site.bonder]
         context.deleter_atom = None  # implicit Hs — handled by Connect
         context.sites = sites
@@ -926,12 +1012,12 @@ class FindLinkerAtoms(ChainableBlock):
             atoms = self._get_candidates(context.molecule)
             param = self._next_param()
             if param is not None:
-                idx = int(param * len(atoms)) % len(atoms)
-                linker = atoms[idx]
+                linker = _pick_by_param(atoms, param)
                 deleter = self._pick_h(linker)
             else:
                 linker = _random.choice(atoms)
                 deleter = _random.choice(list(linker.get_hydrogens()))
+            self._trace_candidates(atoms, linker, atom_label)
         else:
             linker, deleter = self.how(context.molecule, *args, **kwargs)
 
@@ -1105,10 +1191,12 @@ class FindLinkerAtoms(ChainableBlock):
                 raise ValueError("No H-bearing atoms found in molecule.")
             param = self._next_param()
             if param is not None:
-                idx = int(param * len(atoms)) % len(atoms)
-                linker_idx = atoms[idx].GetIdx()
+                linker_idx = _pick_by_param(atoms, param).GetIdx()
             else:
                 linker_idx = _random.choice(atoms).GetIdx()
+            self._trace_candidates(
+                atoms, next(a for a in atoms if a.GetIdx() == linker_idx), atom_label
+            )
         elif callable(self._raw_how):
             result = self.how(mol, *args, **kwargs)
             linker_idx = result[0] if isinstance(result, tuple) else result
@@ -1157,9 +1245,35 @@ class Connect(ChainableBlock):
     """
 
     n_params = 0
+    _trace_join = True
 
     def __init__(self, other_block):
         self.other_block = other_block
+
+    def _trace_bond(
+        self,
+        target_atom,
+        source_atom,
+        target_mol=None,
+        source_mol=None,
+        chosen=None,
+        n=None,
+    ):
+        """Report the bond that is formed"""
+        if not self._tracing:
+            return
+        text = f"bond {atom_label(target_atom, target_mol)}-{atom_label(source_atom, source_mol)}"
+        if chosen is not None:
+            order = {2: "=", 3: "#"}.get(chosen.rule.bond_order, "")
+            if order:
+                text = text.replace("-", order, 1)
+            text += (
+                f" ({chosen.rule.label or 'link'}: {chosen.target_site.reactivity} + "
+                f"{chosen.source_site.reactivity}, score {chosen.score:.2f}"
+                + (f", 1 of {n} options" if n else "")
+                + ")"
+            )
+        self._note(text)
 
     def total_params(self) -> int:
         return self.other_block.total_params()
@@ -1225,6 +1339,7 @@ class Connect(ChainableBlock):
         # at_residue_b: seqid integer, copy-safe (copies preserve seqids).
         target_residue = context.linker_atom.parent
         source_seqid = other_context.linker_atom.parent.id[1]
+        self._trace_bond(context.linker_atom, other_context.linker_atom)
 
         out = Context()
         # copy_a=False: keep the accumulating molecule in-place so that any
@@ -1257,7 +1372,9 @@ class Connect(ChainableBlock):
             t_site = sample(candidates).target_site
         else:
             # the target sites that can react, ordered by their best connection
-            t_sites = list({id(c.target_site): c.target_site for c in candidates}.values())
+            t_sites = list(
+                {id(c.target_site): c.target_site for c in candidates}.values()
+            )
             t_site = _pick_by_param(t_sites, pt)
         options = [c for c in candidates if c.target_site is t_site]
         if ps is None:
@@ -1270,7 +1387,10 @@ class Connect(ChainableBlock):
         reactor = context._reactive.reactor
         target = context.molecule
         source = other_context.molecule
-        chosen = self._rank(context, other_context, target, source)
+        chosen, n = self._rank(context, other_context, target, source)
+        self._trace_bond(
+            chosen.target_site.bonder, chosen.source_site.bonder, chosen=chosen, n=n
+        )
 
         # always work on a fresh copy of the source (it may be a shared building block)
         source_copy = source.copy()
@@ -1308,13 +1428,25 @@ class Connect(ChainableBlock):
                 f"({[f'{s.reactivity} {s.role}' for s in s_sites]}). Add a pair to the "
                 "AutoReact used by FindLinkerAtoms(reactor=...) or set the linker atoms explicitly."
             )
-        return Connect._choose(candidates, t_state, s_state)
+        # the number of options is only meaningful if all candidates were ranked
+        n = None if deterministic else len(candidates)
+        return Connect._choose(candidates, t_state, s_state), n
 
-    def _connect_reactive_rdkit(self, context: Context, other_context: Context) -> Context:
+    def _connect_reactive_rdkit(
+        self, context: Context, other_context: Context
+    ) -> Context:
         from rdkit import Chem
 
         t_state, s_state = context._reactive, other_context._reactive
-        chosen = self._rank(context, other_context, t_state.view, s_state.view)
+        chosen, n = self._rank(context, other_context, t_state.view, s_state.view)
+        self._trace_bond(
+            t_state.index[chosen.target_site.bonder],
+            s_state.index[chosen.source_site.bonder],
+            context.molecule,
+            other_context.molecule,
+            chosen=chosen,
+            n=n,
+        )
         logger.info(
             "Connect (rdkit): %s (target %s %s -> source %s %s, score %.3f)",
             chosen.rule.label or "link",
@@ -1422,6 +1554,7 @@ class Connect(ChainableBlock):
             if _nh > 0:
                 _at.SetNumExplicitHs(_nh - 1)
 
+        self._trace_bond(context.linker_atom, other_context.linker_atom, mol1, mol2)
         rw.AddBond(
             context.linker_atom, other_context.linker_atom + n1, Chem.BondType.SINGLE
         )
@@ -1458,6 +1591,9 @@ class Forge(ChainableBlock):
 
     def __init__(self, optimize: bool = False):
         self.optimize = optimize
+
+    def _trace_label(self):
+        return "Forge(optimize=True)" if self.optimize else "Forge"
 
     def _call_buildamol_native(self, context: Context, *args, **kwargs) -> Context:
         if self.optimize:

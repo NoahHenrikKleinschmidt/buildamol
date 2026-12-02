@@ -43,6 +43,9 @@ class Optimizer:
         Select the underlying optimiser.  Defaults to ``"single"``.
     n_workers : int
         Default number of parallel evaluation threads.
+    record_failures : bool or int
+        Keep failed evaluations (with their parameters, error and trace) in ``failures``;
+        see ``failure_summary()``. By default failures are only counted (``n_failures``).
 
     All methods and attributes are forwarded to the underlying
     :class:`SOOptimizer` or :class:`MOOptimizer` instance, accessible via
@@ -56,6 +59,7 @@ class Optimizer:
         mode: str = "single",
         n_workers: int = 1,
         scoring_batch_fn=None,
+        record_failures=False,
     ):
         if mode == "single":
             self.optimizer = SOOptimizer(
@@ -63,15 +67,27 @@ class Optimizer:
                 scoring_fn,
                 n_workers=n_workers,
                 scoring_batch_fn=scoring_batch_fn,
+                record_failures=record_failures,
             )
         elif mode == "multi":
             if scoring_batch_fn is not None:
                 raise ValueError(
                     "scoring_batch_fn is only supported in single-objective mode"
                 )
-            self.optimizer = MOOptimizer(pipeline, scoring_fn, n_workers=n_workers)
+            self.optimizer = MOOptimizer(
+                pipeline, scoring_fn, n_workers=n_workers, record_failures=record_failures
+            )
         else:
             raise ValueError(f"mode must be 'single' or 'multi', got {mode!r}")
+
+    @property
+    def record_failures(self):
+        """Whether failed evaluations are recorded (forwarded to the underlying optimiser)."""
+        return self.optimizer.record_failures
+
+    @record_failures.setter
+    def record_failures(self, value):
+        self.optimizer.record_failures = value
 
     def __getattr__(self, name: str):
         # forward everything not found on Optimizer itself to the inner optimizer

@@ -25,6 +25,8 @@ from .modifiers import (
     Forge,
 )
 from .backend import set_backend, get_backend, backend
+from .trace import Trace, TraceNode, set_tracing, is_tracing
+from .failures import Failure, FailureLog
 from .so_optimizer import SOOptimizer
 from .mo_optimizer import MOOptimizer
 from .optimizer import Optimizer

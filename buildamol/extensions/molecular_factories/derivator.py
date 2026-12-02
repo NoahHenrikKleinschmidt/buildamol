@@ -125,15 +125,22 @@ class Derivator:
     ----------
     molecule : Molecule
         The molecule to generate derivatives of
+    n_workers : int, optional
+        The number of parallel workers to use (default is 1).
+    prefix : str, optional
+        The prefix to use for generated molecule ids (default is "mol").
+        This will be suffixed with `_<index>` for each generated derivative.
     """
 
-    def __init__(self, molecule: "Molecule", n_workers: int = 1):
+    def __init__(self, molecule: "Molecule", n_workers: int = 1, prefix: str = "mol"):
         self.molecule = molecule
         self._element_derivables = {}
         self._functional_group_derivables = {}
         self._bond_derivables = {}
         self._modifiers = (tuple(), tuple())
         self.n_workers = n_workers
+        self.prefix = prefix
+        self.__index = 0
 
     @property
     def N(self) -> int:
@@ -176,7 +183,7 @@ class Derivator:
         Molecule
             The generated derivative molecule
         """
-        molecule = self.molecule.copy()
+        molecule = self._new_mol()
         element_changeble_atoms = list(self._element_derivables.keys())
         for idx, element in enumerate(elements):
             atom = element_changeble_atoms[idx]
@@ -199,6 +206,8 @@ class Derivator:
         for modifier in modifiers:
             m = self._modifiers[0][modifier]
             m(molecule)
+        molecule.id = f"{self.prefix}_{self.__index}"
+        self.__index += 1
         return molecule
 
     def sample(
@@ -264,9 +273,12 @@ class Derivator:
         already_made = set()
         molecules = []
 
+        idx = 0
         if has_element_derivables:
             incoming = []
             for molecule in self._iterate_all_elements(self.molecule):
+                molecule.id = f"{self.prefix}_{idx}"
+                idx += 1
                 smiles = molecule.to_smiles()
                 if smiles not in already_made:
                     already_made.add(smiles)
@@ -282,6 +294,8 @@ class Derivator:
             incoming = []
             for i in range(len(molecules)):
                 for molecule in self._iterate_all_bonds(molecules[i]):
+                    molecule.id = f"{self.prefix}_{idx}"
+                    idx += 1
                     smiles = molecule.to_smiles()
                     if smiles not in already_made:
                         already_made.add(smiles)
@@ -297,6 +311,8 @@ class Derivator:
             incoming = []
             for i in range(len(molecules)):
                 for molecule in self._iterate_all_groups(molecules[i]):
+                    molecule.id = f"{self.prefix}_{idx}"
+                    idx += 1
                     smiles = molecule.to_smiles()
                     if smiles not in already_made:
                         already_made.add(smiles)
@@ -311,6 +327,8 @@ class Derivator:
         if has_global_modifiers:
             for i in range(len(molecules)):
                 for molecule in self._iterate_all_modifiers(molecules[i]):
+                    molecule.id = f"{self.prefix}_{idx}"
+                    idx += 1
                     smiles = molecule.to_smiles()
                     if smiles not in already_made:
                         already_made.add(smiles)
@@ -512,8 +530,11 @@ class Derivator:
         atoms = list(self._element_derivables.keys())
         elements_list = [elements for elements, _ in self._element_derivables.values()]
 
+        idx = 0
         for combination in itertools.product(*elements_list):
             molecule = mol.copy()
+            molecule.id = f"{self.prefix}_{idx}"
+            idx += 1
             for atom, element in zip(atoms, combination):
                 atom_obj = molecule.get_atom(atom)
                 if element != atom_obj.element:
@@ -524,8 +545,11 @@ class Derivator:
         bonds = list(self._bond_derivables.keys())
         orders_list = [orders for orders, _ in self._bond_derivables.values()]
 
+        idx = 0
         for combination in itertools.product(*orders_list):
             molecule = mol.copy()
+            molecule.id = f"{self.prefix}_{idx}"
+            idx += 1
             for bond, order in zip(bonds, combination):
                 if order != bond.order:
                     molecule.set_bond_order(*bond, order)
@@ -538,15 +562,22 @@ class Derivator:
         ]
 
         for combination in itertools.product(*groups_list):
-            molecule = mol.copy()
-            for atom, group in zip(atoms, combination):
-                atom = molecule.get_atom(atom)
-                group(molecule, atom)
-            yield molecule
+            idx = 0
+            for combination in itertools.product(*groups_list):
+                molecule = mol.copy()
+                molecule.id = f"{self.prefix}_{idx}"
+                idx += 1
+                for atom, group in zip(atoms, combination):
+                    atom = molecule.get_atom(atom)
+                    group(molecule, atom)
+                yield molecule
 
     def _iterate_all_modifiers(self, mol):
+        idx = 0
         for combination in itertools.product(*self._modifiers):
             molecule = mol.copy()
+            molecule.id = f"{self.prefix}_{idx}"
+            idx += 1
             for modifier in combination:
                 modifier(molecule)
             yield molecule
@@ -557,7 +588,8 @@ class Derivator:
         """
         Derive the molecule
         """
-        molecule = self.molecule.copy()
+        molecule = self._new_mol()
+
         for atom, (
             elements,
             probabilities,
@@ -603,6 +635,16 @@ class Derivator:
             modifier = np.random.choice(self._modifiers[0])
         modifier(molecule)
         return molecule
+
+    def _new_mol(self):
+        mol = self.molecule.copy()
+        mol = self._new_mol(mol)
+        return mol
+
+    def _next_id(self, mol):
+        mol.id = f"{self.prefix}_{self.__index}"
+        self.__index += 1
+        return mol
 
 
 if __name__ == "__main__":

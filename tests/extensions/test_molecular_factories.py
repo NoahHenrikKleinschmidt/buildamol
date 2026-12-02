@@ -131,20 +131,23 @@ def test_choice_picks_from_provided_library(ethane, propane):
     block = Choice([ethane, propane])
     for _ in range(30):
         ctx = block()
-        assert ctx.molecule is ethane or ctx.molecule is propane
+        assert ctx.origin is ethane or ctx.origin is propane
 
 
 def test_choice_single_molecule_always_returns_it(ethane):
     for _ in range(5):
         ctx = Choice([ethane])()
-        assert ctx.molecule is ethane
+        assert ctx.origin is ethane and ctx.molecule.to_smiles() == ethane.to_smiles()
 
 
 def test_choice_with_probabilities(ethane, propane):
     # p=[1, 0] must always return ethane
     block = Choice([ethane, propane], p=[1.0, 0.0])
     for _ in range(10):
-        assert block().molecule is ethane
+        assert (
+            block().origin is ethane
+            and block().molecule.to_smiles() == ethane.to_smiles()
+        )
 
 
 # ── Compound ──────────────────────────────────────────────────────────────────
@@ -569,7 +572,7 @@ def test_choice_param_bounds(ethane, propane):
     assert isinstance(bounds, list)
     assert len(bounds) == 1
     lo, hi = bounds[0]
-    assert lo == 0 and hi == 1
+    assert lo == 0 and hi == 2
 
 
 def test_compound_param_bounds(ethane):
@@ -581,17 +584,19 @@ def test_compound_param_bounds(ethane):
 
 def test_chained_block_param_bounds(ethane, propane):
     block1 = (
-        Choice([ethane, propane]) | FindLinkerAtoms() | Random(Modify(bam.acetylate))
+        Choice([ethane, propane])
+        | FindLinkerAtoms(how="any")
+        | Random(Modify(bam.acetylate))
     )
     bounds = block1.param_bounds
     assert isinstance(bounds, list)
     assert len(bounds) == 3
     lo, hi = bounds[0]
-    assert lo == 0 and hi == 1
+    assert lo == 0 and hi == len(block1.first.first.molecules)  # n molecules
     lo, hi = bounds[1]
-    assert lo == 0 and hi == len(FindLinkerAtoms._deterministic_how) - 1
+    assert lo == 0 and hi == 1.0  # find linker atoms has only 1 param.
     lo, hi = bounds[2]
-    assert lo == 0 and hi == 1
+    assert lo == 0 and hi == 1  # true or false
 
 
 def test_can_optimize_choice(ethane, propane):
@@ -710,3 +715,54 @@ def test_can_optimize_random_modify(ethane):
 
     # fig.tight_layout()
     # plt.show()
+
+
+# --------------------------------------------------------------------------- #
+#  parameter -> item mapping
+# --------------------------------------------------------------------------- #
+
+
+@pytest.mark.parametrize("n", [1, 2, 3, 5, 9, 17, 166])
+def test_pick_by_param_clamps_instead_of_wrapping(n):
+    """
+    The top of the parameter range must select the *last* item.
+
+    With the earlier ``% len(items)`` the highest value an optimiser can
+    propose selected item 0, which made the last item unreachable for any
+    caller that could not propose a value strictly below 1.0 -- silently, since
+    a plausible item came back either way. ``Choice`` clamps, and this has to
+    agree with it.
+    """
+    from buildamol.extensions.molecular_factories.modifiers import _pick_by_param
+
+    items = list(range(n))
+    assert _pick_by_param(items, 0.0) == 0
+    assert _pick_by_param(items, 1.0) == n - 1
+    assert sorted({_pick_by_param(items, p) for p in np.linspace(0, 1, 10 * n)}) == items
+
+
+def test_pick_by_param_agrees_with_choice_on_the_endpoints(ethane, propane):
+    """Both selectors are driven by the same optimiser; they must not disagree."""
+    from buildamol.extensions.molecular_factories.modifiers import _pick_by_param
+
+    molecules = [ethane, propane, ethane.copy()]
+    choice = Choice(molecules)
+    lo, hi = choice.param_bounds[0]
+
+    for param, expected in ((lo, 0), (hi, len(molecules) - 1)):
+        # Choice reads the parameter as an index, _pick_by_param as a fraction
+        ChainableBlock._inject_params(iter([param]))
+        try:
+            picked = choice()
+        finally:
+            ChainableBlock._clear_params()
+        fraction = (param - lo) / (hi - lo)
+        assert _pick_by_param(molecules, fraction) is molecules[expected]
+        assert picked.molecule.count_atoms() == molecules[expected].count_atoms()
+
+
+def test_pick_by_param_rejects_an_empty_list():
+    from buildamol.extensions.molecular_factories.modifiers import _pick_by_param
+
+    with pytest.raises(ValueError, match="empty"):
+        _pick_by_param([], 0.5)
