@@ -603,6 +603,7 @@ def test_residue_lookup_engine_on_missing_warn_and_error():
         lookup.rename(mol, on_missing="error")
 
 
+@pytest.mark.skip(reason="debug test from development, needs a local CHARMM toppar36 download")
 def test_charmm_glycan():
     residue_engine = CHARMMResidueNameLookupEngine()
     atom_engine = CHARMMAtomNameGraphEngine.from_file(
@@ -622,6 +623,7 @@ def test_charmm_glycan():
     assert "C7" not in new_atom_names
 
 
+@pytest.mark.skip(reason="debug test from development, needs a local CHARMM toppar36 download")
 def test_charmm_glycan_multiple_res():
     residue_engine = CHARMMResidueNameLookupEngine()
     atom_engine = CHARMMAtomNameGraphEngine.from_file(
