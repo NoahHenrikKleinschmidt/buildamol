@@ -135,7 +135,8 @@ def draw2d(mol, highlight_atoms=None, highlight_bonds=None, atom_labels=None, **
     Returns
     -------
     Chem2DViewer
-        The viewer object (call ``.draw()`` to render, ``.show()`` to display).
+        The viewer object (call ``.show()`` to display explicitly; notebook cells
+        also display it automatically when it is the final expression).
     """
     if isinstance(mol, Chem.rdchem.Mol):
         viewer = Chem2DViewer(mol)
@@ -228,7 +229,29 @@ The default linewidth for plotly-based bond visualizations.
 """
 
 
-class Chem2DViewer:
+def _is_jupyter_notebook():
+    try:
+        from IPython import get_ipython
+    except ImportError:
+        return False
+
+    shell = get_ipython()
+    config = getattr(shell, "config", None)
+    return config is not None and "IPKernelApp" in config
+
+
+class _NotebookDisplayMixin:
+    """Display viewer objects when they are the final expression in IPython."""
+
+    def _ipython_display_(self):
+        output = self.show()
+        if output is not None:
+            from IPython.display import display
+
+            display(output)
+
+
+class Chem2DViewer(_NotebookDisplayMixin):
     """
     View a molecule in 2D using the RDKit library.
 
@@ -296,11 +319,12 @@ class Chem2DViewer:
             aux.deprecation_warning(
                 "The `atoms` argument is deprecated and will be removed in future versions. Please use the `label_atoms` method instead."
             )
+
             if atoms == "element":
                 atoms = lambda atom: atom.GetSymbol()
             elif atoms == "serial":
                 atoms = lambda atom: str(atom.GetPDBResidueInfo().GetSerialNumber())
-            elif atoms == "id":
+            elif atoms == "id" or atoms == "name":
                 atoms = lambda atom: atom.GetPDBResidueInfo().GetName().strip()
             elif atoms == "off":
                 atoms = lambda atom: ""
@@ -365,7 +389,7 @@ class Chem2DViewer:
                 func_or_mapping = lambda atom: str(
                     atom.GetPDBResidueInfo().GetSerialNumber()
                 )
-            elif func_or_mapping == "id":
+            elif func_or_mapping == "id" or func_or_mapping == "name":
                 func_or_mapping = (
                     lambda atom: atom.GetPDBResidueInfo().GetName().strip()
                 )
@@ -750,7 +774,7 @@ class Chem2DViewer:
 
     def show(self, draw_hydrogens: bool = False, **kwargs):
         """
-        Show the molecule
+        Show the molecule, displaying it inline when running in a Jupyter notebook.
 
         Parameters
         ----------
@@ -762,6 +786,12 @@ class Chem2DViewer:
         if self._drawer_type == "svg":
             dpi = kwargs.pop("dpi", 300)
         out = self.draw(draw_hydrogens=draw_hydrogens, **kwargs)
+        if _is_jupyter_notebook():
+            from IPython.display import SVG, display
+
+            display(SVG(data=out) if self._drawer_type == "svg" else out)
+            return
+
         if self._drawer_type == "svg":
             # turn SVG string into a PIL image
             from io import BytesIO
@@ -895,7 +925,7 @@ def _single_model_pdb(pdb: str) -> str:
     return "\n".join(atom_lines + conect_lines + ["END"])
 
 
-class Py3DmolViewer:
+class Py3DmolViewer(_NotebookDisplayMixin):
     """
     View a molecule in 3D using the py3Dmol library.
 
@@ -1046,12 +1076,16 @@ class Py3DmolViewer:
         serials = []
         for atom in atoms:
             if hasattr(atom, "serial_number"):
-                serials.append(self._serial_map.get(atom.serial_number, atom.serial_number))
+                serials.append(
+                    self._serial_map.get(atom.serial_number, atom.serial_number)
+                )
             elif isinstance(atom, int):
                 serials.append(atom)
 
         if serials:
-            self.view.addStyle({"serial": serials}, {style: {"color": color, "radius": radius}})
+            self.view.addStyle(
+                {"serial": serials}, {style: {"color": color, "radius": radius}}
+            )
         return self
 
     def highlight_bonds(self, *bonds, color="red", radius=0.15):
@@ -1086,8 +1120,16 @@ class Py3DmolViewer:
             try:
                 self.view.addCylinder(
                     {
-                        "start": {"x": float(c1[0]), "y": float(c1[1]), "z": float(c1[2])},
-                        "end": {"x": float(c2[0]), "y": float(c2[1]), "z": float(c2[2])},
+                        "start": {
+                            "x": float(c1[0]),
+                            "y": float(c1[1]),
+                            "z": float(c1[2]),
+                        },
+                        "end": {
+                            "x": float(c2[0]),
+                            "y": float(c2[1]),
+                            "z": float(c2[2]),
+                        },
                         "color": color,
                         "radius": radius,
                         "dashed": False,
@@ -1118,7 +1160,11 @@ class Py3DmolViewer:
         style : str
             py3Dmol style type to use (e.g. ``"stick"``, ``"sphere"``).
         """
-        if residues and isinstance(residues[0], (list, tuple, set)) and len(residues) == 1:
+        if (
+            residues
+            and isinstance(residues[0], (list, tuple, set))
+            and len(residues) == 1
+        ):
             residues = tuple(residues[0])
 
         if isinstance(color, tuple):
@@ -1148,7 +1194,7 @@ class Py3DmolViewer:
         return self.view.show()
 
 
-class NglViewer:
+class NglViewer(_NotebookDisplayMixin):
     """
     View a molecule in 3D using
     the NGLView library.
@@ -1183,9 +1229,7 @@ class NglViewer:
 
         self._molecule = _src
         # 0-based atom indices used by NGL @N selection syntax
-        self._serial_map = {
-            a.serial_number: i for i, a in enumerate(_src.get_atoms())
-        }
+        self._serial_map = {a.serial_number: i for i, a in enumerate(_src.get_atoms())}
         self._pending_highlights = []
 
     def highlight_atoms(self, *atoms, color="red", style="ball+stick"):
@@ -1266,7 +1310,11 @@ class NglViewer:
         style : str
             NGL representation type.
         """
-        if residues and isinstance(residues[0], (list, tuple, set)) and len(residues) == 1:
+        if (
+            residues
+            and isinstance(residues[0], (list, tuple, set))
+            and len(residues) == 1
+        ):
             residues = tuple(residues[0])
 
         if isinstance(color, tuple):
@@ -1276,7 +1324,9 @@ class NglViewer:
         for res in residues:
             if hasattr(res, "id"):
                 res_id = res.id
-                res_nums.append(str(res_id[1] if isinstance(res_id, tuple) else int(res_id)))
+                res_nums.append(
+                    str(res_id[1] if isinstance(res_id, tuple) else int(res_id))
+                )
             elif isinstance(res, int):
                 res_nums.append(str(res))
             elif isinstance(res, str) and hasattr(self._molecule, "get_residue"):
@@ -1334,7 +1384,7 @@ def rgba_to_hex(rgba: tuple) -> str:
     return "#" + "".join([hex(int(i * 255))[2:] for i in rgba])
 
 
-class PlotlyViewer3D:
+class PlotlyViewer3D(_NotebookDisplayMixin):
     __continuous_colors__ = [
         "navy",
         "blue",
@@ -1825,9 +1875,7 @@ class PlotlyViewer3D:
             key_a = self._node_key(node_a)
             key_b = self._node_key(node_b)
 
-            mask = (
-                (self._bond_df["a"] == key_a) & (self._bond_df["b"] == key_b)
-            ) | (
+            mask = ((self._bond_df["a"] == key_a) & (self._bond_df["b"] == key_b)) | (
                 (self._bond_df["a"] == key_b) & (self._bond_df["b"] == key_a)
             )
 
@@ -1841,6 +1889,7 @@ class PlotlyViewer3D:
             return self
 
         import pandas as pd
+
         highlight_df = pd.concat(rows)
         self.add(self._build_bond_traces(self._atom_df, highlight_df, opacity=opacity))
         return self
