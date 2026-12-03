@@ -27,9 +27,16 @@ def _softmax_choice(items, scores, temperature):
     return _random.choices(items, weights=weights, k=1)[0]
 
 
-def _pick_by_param(items, param):
+def _pick_by_param(items, param, scores=None, temperature=None):
     """
     Map an optimiser parameter in ``[0, 1]`` onto an item of a list.
+
+    Without scores (or at an infinite temperature) every item gets an equal share of ``[0, 1]``.
+    With scores, item ``i`` gets a share proportional to ``exp(score_i / temperature)``, so a
+    uniformly drawn parameter picks the items as often as softmax sampling at that temperature would,
+    and an optimiser spends its search on the chemically likely options. The items should be ordered
+    best first, so that the best option starts at ``0``. A temperature of 0 (or less) always picks the
+    first item with the highest score, whatever the parameter.
 
     Clamped at the top rather than wrapped, matching ``Choice``. The two
     differ only at ``param == 1.0``, and there the difference matters: ``%``
@@ -40,7 +47,19 @@ def _pick_by_param(items, param):
     """
     if not items:
         raise ValueError("cannot pick from an empty list of items")
-    return items[min(int(param * len(items)), len(items) - 1)]
+    if scores is None or temperature is None or math.isinf(temperature):
+        return items[min(int(param * len(items)), len(items) - 1)]
+    top = max(scores)
+    if temperature <= 0:
+        return next(i for i, s in zip(items, scores) if s == top)
+    weights = [math.exp((s - top) / temperature) for s in scores]
+    target = param * sum(weights)
+    acc = 0.0
+    for item, weight in zip(items, weights):
+        acc += weight
+        if target < acc:
+            return item
+    return items[-1]  # param == 1 (clamped, like Choice)
 
 
 def _is_unmodified_copy(original, copy) -> bool:
@@ -100,7 +119,7 @@ def _rdkit_downstream(rwmol, bonder: int, start: int) -> set:
 
 @dataclass
 class _ReactiveState:
-    """What a reactive FindLinkerAtoms left on a context (used by Connect)."""
+    """What a reactive FindLinkerAtoms leaves on a context (used by Connect)."""
 
     finder: "FindLinkerAtoms"
     reactor: object
@@ -110,6 +129,7 @@ class _ReactiveState:
     deleter: object
     param: float
     temperature: float
+    param_temperature: float = 0.1
     # rdkit-accelerated backend only: the BuildAMol molecule the sites were detected in
     # and the map from its heavy atoms to the atom indices of the rdkit molecule
     view: object = None
@@ -594,20 +614,31 @@ class FindLinkerAtoms(ChainableBlock):
         By default ``AutoReact.default`` is used (looked up at call time, so replacing it
         affects all pipelines as well as the ``+`` operator).
     temperature : float
-        Only used in reactive mode, when no optimiser parameter is given. Sites and connections are
-        sampled with probability proportional to ``exp(score / temperature)``. Small temperatures
-        strongly favour the best scoring options (the default ``0.1`` makes an option that scores
-        0.1 lower about 2.7x less likely, a C-H fallback next to an amide practically impossible).
-        ``0`` always picks the best option (deterministic), ``float("inf")`` samples uniformly.
-        If this block prepares the target of a ``Connect`` its temperature is used for the connection.
+        Only used in reactive mode, when no optimiser parameter is given. The default ``0`` always
+        picks the best option, so a pipeline without an optimiser connects molecules exactly like
+        `AutoReact` (``bam.autoreact`` / the ``+`` operator) does. A positive temperature samples sites
+        and connections with probability proportional to ``exp(score / temperature)`` instead
+        (``0.1`` makes an option that scores 0.1 lower about 2.7x less likely, ``float("inf")``
+        samples uniformly). Note that every C-H of a molecule is an option of its own, so at
+        positive temperatures many C-H fallbacks together can outweigh a single, weakly favoured
+        reaction. If this block prepares the target of a ``Connect`` its temperature is used for the
+        connection.
+    param_temperature : float
+        Only used in reactive mode, when an optimiser parameter is given. The parameter range
+        ``[0, 1]`` is divided among the options in proportion to ``exp(score / param_temperature)``
+        (best option first), so optimisers mostly explore chemically reasonable connections:
+        a uniformly drawn parameter picks the options as often as sampling at this temperature would.
+        ``float("inf")`` (or ``None``) gives every option an equal share, ``0`` always picks the best
+        option. If this block prepares the target of a ``Connect`` its value is used for the connection.
 
     Notes
     -----
     In reactive mode the optimiser parameters of the two ``FindLinkerAtoms`` that prepare a
     ``Connect`` are used jointly: the target's parameter picks one of the target sites that can react
-    with the source (ordered by their best connection), the source's parameter picks one of the
-    connections of that site (best first). If the block is not followed by a ``Connect``,
-    the parameter picks one of the residue's sites (most reactive first).
+    with the source (ordered and weighted by their best connection), the source's parameter picks one
+    of the connections of that site (best first, weighted by score). If the block is not followed by a
+    ``Connect``, the parameter picks one of the residue's sites (most reactive first, weighted by
+    reactivity). See ``param_temperature`` for the weighting.
 
     In the *rdkit-accelerated* backend the sites are detected on a BuildAMol view of the
     (H-stripped) rdkit molecule: the building block itself if the rdkit molecule is an unmodified
@@ -636,10 +667,17 @@ class FindLinkerAtoms(ChainableBlock):
     ]
     _optimisable_how = (None, "reactive", "any")
 
-    def __init__(self, how=None, reactor=None, temperature: float = 0.1):
+    def __init__(
+        self,
+        how=None,
+        reactor=None,
+        temperature: float = 0,
+        param_temperature: float = 0.1,
+    ):
         self._raw_how = how  # preserve the user's original intent
         self.reactor = reactor
         self.temperature = temperature
+        self.param_temperature = param_temperature
 
         if how in (None, "reactive", "any"):
             self.how = None  # handled inline in __call__
@@ -937,6 +975,7 @@ class FindLinkerAtoms(ChainableBlock):
             deleter=context.deleter_atom,
             param=param,
             temperature=self.temperature,
+            param_temperature=self.param_temperature,
         )
         return context
 
@@ -946,12 +985,10 @@ class FindLinkerAtoms(ChainableBlock):
         ranked = sorted(
             sites, key=lambda s: -s.score
         )  # stable: detection order breaks ties
+        scores = [s.score for s in ranked]
         if param is not None:
-            return _pick_by_param(ranked, param), param
-        return (
-            _softmax_choice(ranked, [s.score for s in ranked], self.temperature),
-            param,
-        )
+            return _pick_by_param(ranked, param, scores, self.param_temperature), param
+        return _softmax_choice(ranked, scores, self.temperature), param
 
     def _rdkit_view(self, context):
         """A BuildAMol molecule whose heavy atoms correspond to the atoms of the context's rdkit molecule"""
@@ -996,6 +1033,7 @@ class FindLinkerAtoms(ChainableBlock):
             deleter=None,
             param=param,
             temperature=self.temperature,
+            param_temperature=self.param_temperature,
             view=view,
             index=index,
         )
@@ -1232,7 +1270,8 @@ class Connect(ChainableBlock):
     If both contexts were prepared by ``FindLinkerAtoms`` in reactive mode (the default), the
     connection is chosen chemically: all pairs of their reactive sites are ranked using the
     pairing table of the target's `AutoReact` (see ``FindLinkerAtoms(reactor=...)``) and one is
-    picked (optimised, or sampled according to the target's ``temperature``). The bond is then
+    picked: the best one by default, otherwise optimised (see the target's ``param_temperature``)
+    or sampled (see the target's ``temperature``). The bond is then
     formed with the correct leaving groups and bond order (e.g. an imine double bond).
 
     Otherwise (e.g. after ``SetLinkerAtoms``, a named or a callable ``FindLinkerAtoms`` strategy
@@ -1360,6 +1399,7 @@ class Connect(ChainableBlock):
     def _choose(candidates, target_state, source_state):
         """Choose one of the ranked candidates using the optimiser params or sampling"""
         temperature = target_state.temperature
+        param_temperature = target_state.param_temperature
         pt, ps = target_state.param, source_state.param
 
         def sample(cands):
@@ -1371,15 +1411,22 @@ class Connect(ChainableBlock):
         if pt is None:
             t_site = sample(candidates).target_site
         else:
-            # the target sites that can react, ordered by their best connection
-            t_sites = list(
-                {id(c.target_site): c.target_site for c in candidates}.values()
+            # the target sites that can react, ordered by (and weighted with) their best connection
+            best = {}
+            for c in candidates:
+                best.setdefault(id(c.target_site), c)
+            t_site = _pick_by_param(
+                [c.target_site for c in best.values()],
+                pt,
+                [c.score for c in best.values()],
+                param_temperature,
             )
-            t_site = _pick_by_param(t_sites, pt)
         options = [c for c in candidates if c.target_site is t_site]
         if ps is None:
             return sample(options)
-        return _pick_by_param(options, ps)
+        return _pick_by_param(
+            options, ps, [c.score for c in options], param_temperature
+        )
 
     def _connect_reactive(self, context: Context, other_context: Context) -> Context:
         from buildamol.structural.reactivity import remap_site
@@ -1413,11 +1460,14 @@ class Connect(ChainableBlock):
         t_state, s_state = context._reactive, other_context._reactive
         t_sites = t_state.sites(context)
         s_sites = s_state.sites(other_context)
-        deterministic = (
-            t_state.param is None
-            and s_state.param is None
-            and (t_state.temperature is None or t_state.temperature <= 0)
-        )
+        def varies(param):
+            # whether the choice that this parameter (or its absence) controls can vary
+            if param is None:  # sampled
+                return t_state.temperature is not None and t_state.temperature > 0
+            # mapped (uniformly if there is no parameter temperature)
+            return t_state.param_temperature is None or t_state.param_temperature > 0
+
+        deterministic = not varies(t_state.param) and not varies(s_state.param)
         candidates = t_state.reactor.rank(
             target, source, t_sites, s_sites, n=1 if deterministic else None
         )
