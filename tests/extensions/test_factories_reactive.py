@@ -133,7 +133,7 @@ def test_connect_is_deterministic_at_temperature_zero(acid, amino_alcohol):
 def test_connect_samples_favour_best_pair(acid, amino_alcohol):
     p = (
         Compound(acid)
-        | FindLinkerAtoms()
+        | FindLinkerAtoms(temperature=0.1)
         | Connect(Choice([amino_alcohol]) | FindLinkerAtoms())
     )
     counts = Counter(p().molecule.to_smiles() for _ in range(60))
@@ -251,13 +251,76 @@ def test_params_select_connection_deterministically(acid, amino_alcohol):
     a = _run_with_params(p, [0.0, 0.5]).molecule.to_smiles()
     assert a == _run_with_params(p, [0.0, 0.5]).molecule.to_smiles()
 
-    # the parameter space covers more than the best connection
+    # with uniform weights the parameter space covers more than the best connection
+    p = (
+        Compound(acid)
+        | FindLinkerAtoms(param_temperature=float("inf"))
+        | Connect(Compound(amino_alcohol) | FindLinkerAtoms())
+    )
     products = {
         _run_with_params(p, [t, s]).molecule.to_smiles()
         for t in (0.0, 0.5, 0.99)
         for s in (0.0, 0.3, 0.6, 0.99)
     }
     assert best in products and len(products) > 2
+
+
+def test_pick_by_param_weights():
+    from buildamol.extensions.molecular_factories.modifiers import _pick_by_param
+
+    items = ["best", "worse", "worst"]
+    scores = [1.0, 0.9, 0.0]
+    # uniform shares without scores or at infinite temperature
+    assert [_pick_by_param(items, x) for x in (0, 0.34, 0.66, 1)] == [
+        "best",
+        "worse",
+        "worse",
+        "worst",
+    ]
+    assert _pick_by_param(items, 0.5, scores, float("inf")) == "worse"
+    # weighted: best ~0.73, worse ~0.27, worst ~3e-5 of the range at T = 0.1
+    assert _pick_by_param(items, 0.7, scores, 0.1) == "best"
+    assert _pick_by_param(items, 0.99, scores, 0.1) == "worse"
+    assert _pick_by_param(items, 1.0, scores, 0.1) == "worst"  # clamped like Choice
+    assert {_pick_by_param(items, x, scores, 0) for x in (0, 0.5, 1)} == {"best"}
+
+
+@pytest.mark.parametrize(
+    "a, b",
+    [
+        ("CC(=O)O", "NCCCO"),
+        ("OCC", "Oc1ccccc1"),  # ether (dehydration), weakly favoured over many C-H
+        ("NCC", "OCC"),  # N-alkylation, weakly favoured
+        ("Brc1ccccc1", "Cc1ccccc1"),  # C-C coupling
+        ("OCC", "c1ccccc1"),  # no pair: AutoReact's own fallback
+    ],
+)
+def test_default_pipeline_matches_autoreact(a, b):
+    a, b = bam.read_smiles(a), bam.read_smiles(b)
+    p = Compound(a) | FindLinkerAtoms() | Connect(Compound(b) | FindLinkerAtoms())
+    expected = _canon(bam.autoreact(a, b).to_smiles())
+    for _ in range(3):
+        assert _native_and_rdkit(p) == (expected, expected)
+
+
+def test_params_are_weighted_by_score(acid, amino_alcohol):
+    best = bam.autoreact(acid, amino_alcohol).to_smiles()
+
+    def share_of_best(param_temperature):
+        p = (
+            Compound(acid)
+            | FindLinkerAtoms(param_temperature=param_temperature)
+            | Connect(Compound(amino_alcohol) | FindLinkerAtoms())
+        )
+        grid = [i / 10 for i in range(10)]  # 1.0 is the clamped edge (last option)
+        products = [
+            _run_with_params(p, [t, s]).molecule.to_smiles() for t in grid for s in grid
+        ]
+        return products.count(best) / len(products)
+
+    weighted, uniform = share_of_best(0.1), share_of_best(float("inf"))
+    assert weighted > 0.9 and uniform < 0.5
+    assert share_of_best(0) == 1.0
 
 
 # ── caching ───────────────────────────────────────────────────────────────────

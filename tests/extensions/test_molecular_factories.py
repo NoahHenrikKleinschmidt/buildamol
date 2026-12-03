@@ -634,6 +634,14 @@ def test_can_optimize_findlinkeratoms():
         d = sum(g.distance(N, o) for o in Os)
         return len(Os_next_to_N) - 0.1 * d
 
+    # every product the chemistry allows: one per connection AutoReact ranks
+    reactor = bam.AutoReact.default
+    reachable = {}
+    for i in range(len(reactor.candidates(A, B))):
+        mol = reactor.apply(A, B, candidate=i)
+        reachable.setdefault(mol.to_smiles(), score(mol))
+    best = max(reachable.values())
+
     # FindLinkerAtoms links chemically by default: the optimiser steers which of the reactive
     # sites are connected (an amine N may e.g. be alkylated by one of B's alcohols,
     # but N-O bonds are never formed)
@@ -642,14 +650,16 @@ def test_can_optimize_findlinkeratoms():
     )
     np.random.seed(0)
     optimizer = Optimizer(pipeline, score)
-    optimizer.run(strategy="swarm", steps=30, population=6)
+    optimizer.run(strategy="swarm", steps=50, population=10)
     top_results = optimizer.top(n=10)
 
-    # the best achievable solution: N-alkylation at B's geminal diol carbon,
-    # which leaves one O next to the new C-N bond
-    smi = "CCC(O)CC(C)(O)NC(CC)CC(C)O"
-    assert any(mol.to_smiles() == smi for mol in top_results)
+    # the optimiser finds the best reachable product (N-alkylation at B's geminal diol carbon,
+    # which leaves one O next to the new C-N bond) ...
+    assert score(top_results[0]) == pytest.approx(best)
+    assert top_results[0].to_smiles() == "CCC(O)CC(C)(O)NC(CC)CC(C)O"
+    # ... and only ever builds products the chemistry allows
     for mol in top_results:
+        assert mol.to_smiles() in reachable
         N = mol.get_atoms("N", by="element")[0]
         assert not any(a.element == "O" for a in N.get_neighbors())
 
