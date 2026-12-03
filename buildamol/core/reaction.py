@@ -30,6 +30,8 @@ class Reaction:
         Default Hydrogen-deletion is applied if None.
     bond_order : int, optional
         The bond order of the new bond formed between atom1 and atom2. Default is 1 (single bond).
+    multiple : bool, optional
+        Whether multiple linkages are allowed between the same pair of molecules (e.g. multiple sites are found and copies of the same molecule are connected to each of them). Default is True.
     """
 
     def __init__(
@@ -39,12 +41,14 @@ class Reaction:
         delete_in_target: Union[List, callable] = None,
         delete_in_source: Union[List, callable] = None,
         bond_order: int = 1,
+        multiple: bool = True,
     ):
         self._atom1 = atom1
         self._atom2 = atom2
         self._delete_in_target = self._check_delete_callable_signature(delete_in_target)
         self._delete_in_source = self._check_delete_callable_signature(delete_in_source)
         self._bond_order = bond_order
+        self._multiple = multiple
 
         self._memory = {
             "target": None,
@@ -62,6 +66,7 @@ class Reaction:
         electrophile: "Reactivity",
         bond_order: int = 1,
         target_is_electrophile: bool = True,
+        multiple: bool = True,
     ):
         """
         Set up a Reaction from two Reactivity objects, one for the nucleophile (source) and one for the electrophile (target).
@@ -77,6 +82,8 @@ class Reaction:
             The bond order of the new bond formed between the nucleophile and electrophile. Default is 1 (single bond).
         target_is_electrophile : bool, optional
             Set to False to modify the roles of nucleophile and electrophile, i.e. the target molecule is the nucleophile and the source molecule is the electrophile.
+        multiple : bool, optional
+            Whether multiple linkages are allowed between the same pair of molecules (e.g. multiple sites are found and copies of the same molecule are connected to each of them). Default is True.
         """
         atom1, delete_in_target = electrophile.as_electrophile(
             serves_target=target_is_electrophile
@@ -93,6 +100,7 @@ class Reaction:
             delete_in_target=delete_in_target,
             delete_in_source=delete_in_source,
             bond_order=bond_order,
+            multiple=multiple,
         )
 
     def apply(
@@ -134,6 +142,8 @@ class Reaction:
                     target = self._apply_link(
                         target, source, l, inplace_a=True, inplace_b=inplace
                     )
+                if not self._multiple:
+                    break
 
         else:
             if target is source:
