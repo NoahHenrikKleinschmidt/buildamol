@@ -2029,6 +2029,49 @@ class BaseEntity:
 
         return self
 
+    def split_at_bond(
+        self,
+        atom1: Union[str, int, base_classes.Atom],
+        atom2: Union[str, int, base_classes.Atom],
+        add_hydrogens: bool = True,
+    ) -> tuple:
+        """
+        Split the structure at a bond
+
+        Parameters
+        ----------
+        atom1 : Union[str, int, base_classes.Atom]
+            The first atom of the bond
+        atom2 : Union[str, int, base_classes.Atom]
+            The second atom of the bond
+        add_hydrogens : bool, optional
+            Whether to add hydrogens to the atoms at the cut sites, by default True
+
+        Returns
+        -------
+        tuple
+            A tuple containing the two resulting structures after the split
+            The first structure contains atom1 and its upstream atoms, while the second structure contains atom2 and its downstream atoms.
+        """
+        if not self.get_atom(atom1):
+            raise ValueError(f"Atom {atom1} not found in the structure.")
+        if not self.get_atom(atom2):
+            raise ValueError(f"Atom {atom2} not found in the structure.")
+
+        A = self.copy()
+        B = self.copy()
+        A._remove_atoms(list(A.get_descendants(atom1, atom2)) + [A.get_atom(atom2)])
+        B._remove_atoms(list(B.get_ancestors(atom1, atom2)) + [B.get_atom(atom1)])
+
+        if add_hydrogens:
+            A.add_hydrogens(A.get_atoms(atom1))
+            B.add_hydrogens(B.get_atoms(atom2))
+
+        A.cleanup()
+        B.cleanup()
+
+        return A, B
+
     def rotate_descendants(
         self,
         atom1: Union[str, int, base_classes.Atom],
@@ -5913,6 +5956,8 @@ class BaseEntity:
         """
         The core alternative of `remove_atoms` which expects atoms to be provided as Atom objects.
         """
+        if len(atoms) == 1 and isinstance(atoms[0], (list, tuple, set)):
+            atoms = atoms[0]
         for atom in atoms:
             self._purge_bonds(atom)
             self._AtomGraph.remove_node(atom)

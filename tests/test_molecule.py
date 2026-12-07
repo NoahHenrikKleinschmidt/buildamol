@@ -3479,3 +3479,42 @@ def test_cycles_bridged_ring():
     assert b2 in mol.cycles.get_meta_atoms(b1)
     assert b2 not in mol.cycles.get_ortho_atoms(b1)
     assert mol.cycles.get_para_atoms(b1) == []
+
+
+def test_split_at_bond():
+    mol = bam.read_smiles("CC")
+    a1 = mol.get_atom("C1")
+    a2 = mol.get_atom("C2")
+    new_mols = mol.split_at_bond(a1, a2)
+    A, B = new_mols
+    assert isinstance(A, bam.Molecule)
+    assert isinstance(B, bam.Molecule)
+    assert len(A.get_heavy_atoms()) == 1
+    assert len(B.get_heavy_atoms()) == 1
+    assert len(A.get_hydrogens()) == 4
+    assert len(B.get_hydrogens()) == 4
+    assert A.count_bonds() == B.count_bonds() == 4
+
+
+def test_split_at_bond_AA():
+    from buildamol.extensions.bio.proteins import amino_acids
+
+    A = amino_acids.HIS
+    B = amino_acids.THR
+
+    out = A + B
+
+    assert out.count_residues() == 2
+    assert out.count_atoms() == A.count_atoms() + B.count_atoms() - 3  # -H2O
+    assert out.count_bonds() == A.count_bonds() + B.count_bonds() - 2  # -H2O bonds
+
+    C = out.get_atom("C", residue=1)
+    N = out.get_atom("N", residue=2)
+    _A, _B = out.split_at_bond(C, N)
+
+    assert isinstance(_A, bam.Molecule)
+    assert isinstance(_B, bam.Molecule)
+    assert _A.count_residues() == 1, "Expected _A to have 1 residue"
+    assert _B.count_residues() == 1, "Expected _B to have 1 residue"
+    assert _A.get_hydrogen("C"), "Expected _A to have a hydrogen on C"
+    assert _B.get_hydrogen("N"), "Expected _B to have a hydrogen on N"
