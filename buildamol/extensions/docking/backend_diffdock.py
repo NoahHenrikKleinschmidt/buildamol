@@ -111,7 +111,7 @@ class Docker:
         Batch size for the diffusion loop (default 10).
     diffdock_root : str or Path, optional
         Path to the cloned DiffDock repository.
-        Defaults to ``/Users/noahhk/GIT/DiffDock``.
+        Inferred as parent of the weights directory if not explicitly provided.
 
     Examples
     --------
