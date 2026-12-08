@@ -1582,7 +1582,7 @@ def thiolate(
 def halogenate(
     mol: "Molecule",
     at_atom: Union[int, str, entity.base_classes.Atom],
-    halogen: str = "Cl",
+    halogen: str,
     delete: Union[int, str, entity.base_classes.Atom] = None,
     as_new_residue: bool = True,
     inplace: bool = True,
@@ -1627,6 +1627,7 @@ def halogenate(
         as_new_residue=as_new_residue,
         inplace=inplace,
     )
+
 
 fluorinate = partial(halogenate, halogen="F")
 chlorinate = partial(halogenate, halogen="Cl")
