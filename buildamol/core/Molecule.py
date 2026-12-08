@@ -476,6 +476,7 @@ at every `attach` call or if we want to use the `+` operator, we can set the def
 from copy import deepcopy
 import os
 from typing import Union
+from functools import partial
 
 import numpy as np
 import Bio.PDB as bio
@@ -513,6 +514,10 @@ __all__ = [
     "benzylate",
     "thiolate",
     "halogenate",
+    "fluorinate",
+    "chlorinate",
+    "brominate",
+    "iodinate",
 ]
 
 
@@ -1622,6 +1627,11 @@ def halogenate(
         as_new_residue=as_new_residue,
         inplace=inplace,
     )
+
+fluorinate = partial(halogenate, halogen="F")
+chlorinate = partial(halogenate, halogen="Cl")
+brominate = partial(halogenate, halogen="Br")
+iodinate = partial(halogenate, halogen="I")
 
 
 class Molecule(entity.BaseEntity):
