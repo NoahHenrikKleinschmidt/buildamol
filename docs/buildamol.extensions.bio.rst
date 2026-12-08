@@ -15,6 +15,10 @@ Specifically implemented are:
             :undoc-members:
             :show-inheritance:
 
+        .. automodule:: buildamol.extensions.bio.proteins.align
+            :members:
+            :show-inheritance:
+
     .. tab-item:: Lipids
         
         .. automodule:: buildamol.extensions.bio.lipids.simple_lipids
