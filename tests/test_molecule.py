@@ -2055,6 +2055,17 @@ def test_phenolate():
         mol.show()
 
 
+def test_halogenate():
+    mol = bam.Molecule.from_smiles("CC")
+    n = mol.count_atoms()
+    for element in ("Cl", "Br", "I", "F"):
+
+        out = bam.halogenate(mol, "C1", halogen=element, inplace=False)
+        assert (
+            out.get_atom(element, by="element") is not None
+        ), f"{element} atom not found"
+
+
 def test_carboxylate_multiple():
     mol = bam.Molecule.from_smiles("CCCCC")
     carbons = mol.get_atoms("C3", "C2", "C4")

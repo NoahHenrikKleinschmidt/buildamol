@@ -512,6 +512,7 @@ __all__ = [
     "phenolate",
     "benzylate",
     "thiolate",
+    "halogenate",
 ]
 
 
@@ -1071,7 +1072,7 @@ def _modify(
 
     modifier_at_atom = modifier.get_atom(modifier_at_atom)
 
-    dist = structural.single_bond_lengths[modifier_at_atom.element].get(
+    dist = structural.single_bond_lengths[modifier_at_atom.element.title()].get(
         at_atom.element, None
     )
     if dist:
@@ -1568,6 +1569,56 @@ def thiolate(
         delete,
         "S",
         ["H1"],
+        as_new_residue=as_new_residue,
+        inplace=inplace,
+    )
+
+
+def halogenate(
+    mol: "Molecule",
+    at_atom: Union[int, str, entity.base_classes.Atom],
+    halogen: str = "Cl",
+    delete: Union[int, str, entity.base_classes.Atom] = None,
+    as_new_residue: bool = True,
+    inplace: bool = True,
+) -> "Molecule":
+    """
+    Add a halogen atom to a molecule at one or more specific atoms
+
+    Parameters
+    ----------
+    mol : Molecule
+        The molecule to halogenate
+    at_atom : int or str or Atom
+        The atom to halogenate. This can be any input that will allow to obtain an Atom object from the molecule.
+        Alternatively, a list of such inputs can be provided as well.
+    halogen : str
+        The element of the halogen to add (e.g., "Cl", "Br", "F")
+    delete : int or str or Atom
+        The atom to delete. This can be any input that will allow to obtain an Atom object from the molecule.
+        This atom needs to be in the same residue as the atom to halogenate. If not provided, any Hydrogen atom attached to the at_atom will be deleted.
+        If at_atom is a list, delete can be a list of the same length or None.
+    as_new_residue : bool
+        Whether to attach the halogen atom as a new residue or merge it into the same residue as at_atom.
+    inplace : bool
+        Whether to halogenate the molecule in place or return a new molecule
+
+    Returns
+    -------
+    Molecule
+        The halogenated molecule
+    """
+    halogen_mol = Molecule.from_smiles("C")
+    halogen_mol.change_element("C1", halogen)
+    H = halogen_mol.get_hydrogen(1)
+    X = H.get_neighbors().pop()
+    return _modify(
+        mol,
+        halogen_mol,
+        at_atom,
+        delete,
+        X.id,
+        [H.id],
         as_new_residue=as_new_residue,
         inplace=inplace,
     )
@@ -2421,19 +2472,25 @@ class Molecule(entity.BaseEntity):
             frozen_indices = [all_atoms.index(a) for a in resolved]
 
         if algorithm == "rdkit":
-            opt = optimizers.rdkit_optimize(self, freeze_atoms=frozen_indices, **algorithm_kws)
+            opt = optimizers.rdkit_optimize(
+                self, freeze_atoms=frozen_indices, **algorithm_kws
+            )
             out = self.copy() if not inplace else self
             for a, b in zip(out.get_atoms(), opt.get_atoms()):
                 a.set_coord(b.coord)
             return out
         elif algorithm == "mmff":
-            opt = optimizers.mmff_optimize(self, freeze_atoms=frozen_indices, **algorithm_kws)
+            opt = optimizers.mmff_optimize(
+                self, freeze_atoms=frozen_indices, **algorithm_kws
+            )
             out = self.copy() if not inplace else self
             for a, b in zip(out.get_atoms(), opt.get_atoms()):
                 a.set_coord(b.coord)
             return out
         elif algorithm == "uff":
-            opt = optimizers.uff_optimize(self, freeze_atoms=frozen_indices, **algorithm_kws)
+            opt = optimizers.uff_optimize(
+                self, freeze_atoms=frozen_indices, **algorithm_kws
+            )
             out = self.copy() if not inplace else self
             for a, b in zip(out.get_atoms(), opt.get_atoms()):
                 a.set_coord(b.coord)
