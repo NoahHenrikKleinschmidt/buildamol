@@ -648,7 +648,7 @@ class Ester(Carboxyl):
     """
 
     centers = ("C",)
-    supersedes = ("Hydroxyl", "Aldehyde", "Ketone")
+    supersedes = ("Hydroxyl", "Aldehyde", "Ketone", "Ether")
 
     def match(self, ctx, atom):
         O_double = ctx.terminal_double(atom, "O")
@@ -716,6 +716,43 @@ class Ether(Reactivity):
     """
 
     centers = ("O",)
+
+    @staticmethod
+    def _side_size(ctx, start, blocked) -> int:
+        """The number of heavy atoms reachable from `start` without passing through `blocked`"""
+        seen = {start, blocked}
+        stack = [start]
+        count = 1
+        while stack:
+            for n in ctx.adj[stack.pop()]:
+                if n in seen or ctx.el(n) == "H":
+                    continue
+                seen.add(n)
+                count += 1
+                stack.append(n)
+        return count
+
+    def match(self, ctx, atom):
+        bonds = ctx.bonds(atom)
+        if len(bonds) != 2 or any(ctx.el(n) != "C" or o != 1 for n, o in bonds):
+            return None
+        C1, C2 = (n for n, _ in bonds)
+        footprint = (atom,)
+        # only dialkyl ethers (no aryl/vinyl ethers, acetal-like N/S/P neighbors) are cleaved;
+        # in a ring ether the leaving group cannot leave without deleting the ring
+        for c in (C1, C2):
+            if ctx.has_multiple_bond(c) or any(
+                ctx.el(n) in ("N", "S", "P") for n, _ in ctx.heavy(c)
+            ):
+                return footprint, []
+        if ctx.in_ring(atom, C1):
+            return footprint, []
+        # the alkoxy group on the smaller side leaves (the larger side is kept), as in `electrophile_linker`
+        s1 = self._side_size(ctx, C1, atom)
+        s2 = self._side_size(ctx, C2, atom)
+        bonders = [C1, C2] if s1 == s2 else [C1 if s1 > s2 else C2]
+        specs = [SiteSpec("electrophile", c, (atom,), 0.2, False) for c in bonders]
+        return footprint, specs
 
     def nucleophile_linker(self, mol):
         raise NotImplementedError("Ether cannot act as nucleophile")
@@ -1025,10 +1062,27 @@ class Thiol(Reactivity):
 class Anhydride(Reactivity):
     """
     Predefined reactivity pattern for anhydrides.
-    Can act as electrophile."
+    Can act as electrophile.
+    (For automatic detection each acyl carbon is an electrophile, the bridging O (and with it the other acyl group) leaves.)
     """
 
     centers = ("O",)
+    supersedes = ("Ester", "Carboxyl", "Ether")
+
+    def match(self, ctx, atom):
+        bonds = ctx.bonds(atom)
+        if len(bonds) != 2 or any(ctx.el(n) != "C" or o != 1 for n, o in bonds):
+            return None
+        Cs = [n for n, _ in bonds]
+        Os = [ctx.terminal_double(c, "O") for c in Cs]
+        if any(o is None for o in Os):
+            return None
+        footprint = (atom, *Cs, *Os)
+        # in a cyclic anhydride the leaving group cannot leave without deleting the ring
+        if ctx.in_ring(atom, Cs[0]):
+            return footprint, []
+        specs = [SiteSpec("electrophile", c, (atom,), 0.9, False) for c in Cs]
+        return footprint, specs
 
     def electrophile_linker(self, mol):
         filter = constraints.and_(
