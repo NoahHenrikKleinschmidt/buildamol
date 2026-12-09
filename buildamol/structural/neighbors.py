@@ -863,6 +863,69 @@ class constraints:
         return lambda graph, node: all(f(graph, node) for f in funcs)
 
 
+def _get_eval(criterion):
+    if criterion == "all":
+        return all
+    elif criterion == "any":
+        return any
+    else:
+        raise ValueError(
+            f"Unknown evaluation policy: {criterion}, expected 'all' or 'any'"
+        )
+
+
+def _any_neighbor_upto_distance(n, *filters, require="all"):
+    _eval = _get_eval(require)
+
+    def constraint(atom):
+        neighbors = atom.get_neighbors(n, mode="upto")
+        for neighbor in neighbors:
+            if _eval(f(neighbor) for f in filters):
+                return True
+        return False
+
+    return constraint
+
+
+def _any_neighbor_at_distance(n, *filters, require="all"):
+    _eval = _get_eval(require)
+
+    def constraint(atom):
+        neighbors = atom.get_neighbors(n, mode="at")
+        for neighbor in neighbors:
+            if _eval(f(neighbor) for f in filters):
+                return True
+        return False
+
+    return constraint
+
+
+def _all_neighbors_upto_distance(n, *filters, require="all"):
+    _eval = _get_eval(require)
+
+    def constraint(atom):
+        neighbors = atom.get_neighbors(n, mode="upto")
+        for neighbor in neighbors:
+            if not _eval(f(neighbor) for f in filters):
+                return False
+        return True
+
+    return constraint
+
+
+def _all_neighbors_at_distance(n, *filters, require="all"):
+    _eval = _get_eval(require)
+
+    def constraint(atom):
+        neighbors = atom.get_neighbors(n, mode="at")
+        for neighbor in neighbors:
+            if not _eval(f(neighbor) for f in filters):
+                return False
+        return True
+
+    return constraint
+
+
 class constraints_v2:
     """
     Structural constraints for use not with the Neighborhood classes but with the Molecule class directly and only take one atom as argument.
@@ -977,6 +1040,39 @@ class constraints_v2:
     neighbors_exactly = lambda *args: (
         lambda atom: set(j.element for j in atom.get_neighbors()) == set(args)
     )
+
+    not_H = lambda: (lambda atom: atom.element != "H")
+    """
+    The atom is not hydrogen
+    """
+
+    is_H = lambda: (lambda atom: atom.element == "H")
+    """
+    The atom is hydrogen
+    """
+
+    is_CHNOPS = lambda: (lambda atom: atom.element in {"C", "H", "N", "O", "P", "S"})
+    """
+    The atom is one of C, H, N, O, P, S
+    """
+
+    any_neighbor_at = _any_neighbor_at_distance
+    """
+    Evaluate if any neighbor up to the specified distance satisfies any or all given constraints, defaults to "all" constraints.
+    """
+    any_neighbor_upto = _any_neighbor_upto_distance
+    """
+    Evaluate if any neighbor up to the specified distance satisfies any or all given constraints, defaults to "all" constraints.
+    """
+
+    all_neighbors_at = _all_neighbors_at_distance
+    """
+    Evaluate if all neighbors at the specified distance satisfy any or all given constraints, defaults to "all" constraints.
+    """
+    all_neighbors_upto = _all_neighbors_upto_distance
+    """
+    Evaluate if all neighbors up to the specified distance satisfy any or all given constraints, defaults to "all" constraints.
+    """
 
     and_ = lambda *funcs: (lambda atom: all(f(atom) for f in funcs))
     """

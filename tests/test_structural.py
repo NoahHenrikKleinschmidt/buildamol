@@ -2641,9 +2641,33 @@ def test_amide_reactivity():
     assert len(out.residues) == 2
 
 
+def test_ether_reactivity():
+
+    mol = bam.read_smiles("CC(C)OCCOC")
+    other = bam.read_smiles("CN")
+
+    from buildamol.structural.reactivity import Ether, Amine
+
+    ether = Ether()
+    amine = Amine()
+
+    reaction = bam.Reaction.from_reactivities(amine, ether)
+    out = reaction(mol, other)
+
+    assert len(out.get_atoms("N", by="element")) == 2
+
+    reaction = bam.Reaction.from_reactivities(amine, ether, multiple=False)
+    out = reaction(mol, other)
+    assert len(out.get_atoms("N", by="element")) == 1
+
+    if base.ALLOW_VISUAL:
+        out.show2d()
+    assert len(out.residues) == 2
+
+
 def test_ester_reactivity():
 
-    mol = bam.read_smiles("OCC(=O)OC").add_hydrogens()
+    mol = bam.read_smiles("CCC(=O)OC").add_hydrogens()
     mol.autolabel()
 
     from buildamol.structural.reactivity import Ester
@@ -2664,12 +2688,49 @@ def test_ester_reactivity():
     from buildamol.structural.reactivity import Hydroxyl
 
     hydroxyl = Hydroxyl()
-
+    other = bam.read_smiles("CC(O)C")
     reaction = bam.Reaction.from_reactivities(hydroxyl, ester)
-    out = reaction(mol.copy(), mol.copy())
+    out = reaction(mol, other)
     if base.ALLOW_VISUAL:
         out.show2d()
     assert len(out.residues) == 2
+
+
+def test_anhydride_reactivity():
+
+    A = bam.read_smiles("C(C)C(=O)OC(=O)C")
+    B = bam.read_smiles("C1CCCCN1")
+
+    from buildamol.structural.reactivity import Anhydride, Amine, Amide
+
+    anhydride = Anhydride()
+    amine = Amine()
+    amide = Amide()
+
+    reaction = bam.Reaction.from_reactivities(amine, anhydride)
+    out = reaction(A, B)
+    if base.ALLOW_VISUAL:
+        out.show2d()
+    assert len(out.residues) == 2
+
+    amide_centers = amide.find_electrophilic_atoms(out, True)
+    assert amide_centers, "Amide should have electrophilic centers in product"
+    assert (
+        len(amide_centers[0]) == 1
+    ), "Amide should have exactly one electrophilic center"
+
+    A = bam.read_smiles("CC(C)C(=O)OC(=O)C(Cl)C(=O)OC(=O)c1ccccc1")
+    reaction = bam.Reaction.from_reactivities(amine, anhydride)
+    out = reaction(A, B)
+    if base.ALLOW_VISUAL:
+        out.show2d()
+    assert len(out.residues) == 3
+
+    amide_centers = amide.find_electrophilic_atoms(out, True)
+    assert amide_centers, "Amide should have electrophilic centers in product"
+    assert (
+        len(amide_centers[0]) == 2
+    ), "Amide should have exactly two electrophilic centers"
 
 
 def test_phosphate_reactivity():
@@ -2946,8 +3007,12 @@ def test_chiral_center_priority_ordering():
     c1 = mol.get_atom("C1")
     cc = bam.structural.ChiralCenter(c1)
 
-    assert cc.A.element == "O", f"Expected O as highest-priority substituent, got {cc.A.element}"
-    assert cc.D.element == "H", f"Expected H as lowest-priority substituent, got {cc.D.element}"
+    assert (
+        cc.A.element == "O"
+    ), f"Expected O as highest-priority substituent, got {cc.A.element}"
+    assert (
+        cc.D.element == "H"
+    ), f"Expected H as lowest-priority substituent, got {cc.D.element}"
     assert cc.B is not None
     assert cc.C is not None
     bam.unload_sugars()
@@ -2960,8 +3025,13 @@ def test_chiral_center_orientation_exclusive():
     c1 = mol.get_atom("C1")
     cc = bam.structural.ChiralCenter(c1)
 
-    assert cc.orientation in ("R", "S"), f"Unexpected orientation value: {cc.orientation!r}"
-    assert cc.is_R() != cc.is_S(), "is_R() and is_S() must not both return the same value"
+    assert cc.orientation in (
+        "R",
+        "S",
+    ), f"Unexpected orientation value: {cc.orientation!r}"
+    assert (
+        cc.is_R() != cc.is_S()
+    ), "is_R() and is_S() must not both return the same value"
     bam.unload_sugars()
 
 
@@ -2977,3 +3047,36 @@ def test_chiral_center_L_alanine_alpha_carbon_is_S():
         f"Priority order: A={cc.A.id}({cc.A.element}), B={cc.B.id}({cc.B.element}), "
         f"C={cc.C.id}({cc.C.element}), D={cc.D.id}({cc.D.element})"
     )
+
+
+def test_extended_neighbors_constraints():
+    mol = bam.read_smiles("CC(Cl)OC(=O)CN")
+    mol.drop_hydrogens()
+    from buildamol.structural import constraints_v2 as c
+
+    filter = c.any_neighbor_at(1, c.has_element("C"))
+    O = mol.get_atoms("O", by="element", filter=filter)
+    assert (
+        len(O) == 2
+    ), f"Expected 2 oxygen atoms with a carbon neighbor at distance 1, got {len(O)}"
+
+    filter = c.any_neighbor_at(2, c.has_element("Cl"))
+    O = mol.get_atoms("O", by="element", filter=filter)
+    assert (
+        len(O) == 1
+    ), f"Expected 1 oxygen atom with a chlorine neighbor at distance 2, got {len(O)}"
+
+    filter = c.any_neighbor_upto(2, c.has_element("Cl"))
+    A = list(mol.get_atoms(filter=filter))
+    assert (
+        len(A) == 3
+    ), f"Expected 3 atoms with a chlorine neighbor up to distance 2, got {len(A)}"
+
+    mol = bam.read_smiles("N1CN(CO)CSC1")
+    mol.drop_hydrogens()
+
+    filter = c.all_neighbors_at(2, c.has_any_element_of("C", "O", "N"))
+    O = mol.get_atoms("O", by="element", filter=filter)
+    assert (
+        len(O) == 1
+    ), f"Expected 1 oxygen atom with all neighbors at distance 2 being carbon, got {len(O)}"

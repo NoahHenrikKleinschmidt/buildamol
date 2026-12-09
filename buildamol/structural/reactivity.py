@@ -681,6 +681,77 @@ class Ester(Carboxyl):
     def nucleophile_linker(self, mol):
         raise NotImplementedError("Ester cannot act as nucleophile")
 
+    def electrophile_linker(self, mol):
+        filter = constraints.and_(
+            constraints.has_double_bond_with("O"),
+            constraints.has_single_bond_with("O"),
+            constraints.has_single_bond_with("C"),
+        )
+        C_candidates = mol.get_atoms("C", by="element", filter=filter)
+        filter = constraints.and_(
+            constraints.has_element("O"), constraints.has_neighbor_hist({"C": 2})
+        )
+        for C in C_candidates:
+            O_neighbors = C.get_neighbors(filter=filter)
+            if O_neighbors:
+                return C
+        raise ReactionError("No suitable carbon found for ester electrophile.")
+
+    def electrophile_deleter(self, atom, mol):
+        filter = constraints.and_(
+            constraints.has_element("O"), constraints.has_single_bond_with("C")
+        )
+        O_neighbors = atom.get_neighbors(filter=filter)
+        if not O_neighbors:
+            raise ReactionError(
+                "No oxygen neighbor found for ester electrophile deleter."
+            )
+        return O_neighbors.pop()
+
+
+class Ether(Reactivity):
+    """
+    Predefined reactivity pattern for ether groups
+    Can act as electrophile.
+    """
+
+    centers = ("O",)
+
+    def nucleophile_linker(self, mol):
+        raise NotImplementedError("Ether cannot act as nucleophile")
+
+    def electrophile_linker(self, mol):
+        filter = constraints.has_neighbor_hist({"C": 2})
+        O_candidates = mol.get_atoms("O", by="element", filter=filter)
+        filter = constraints.and_(
+            constraints.has_element("C"),
+            constraints.not_(constraints.has_double_bonds()),
+            constraints.not_(constraints.has_triple_bonds()),
+            constraints.not_(constraints.neighbors_any("S", "P", "N")),
+        )
+        out = []
+        for O in O_candidates:
+            Cs = O.get_neighbors(filter=filter)
+            if not Cs:
+                continue
+            C1, C2 = Cs
+            n1 = C1.get_neighbors(n=4)
+            n2 = C2.get_neighbors(n=4)
+            atom = C1 if len(n1) > len(n2) else C2
+            out.append(atom)
+        if not out:
+            raise ReactionError("No suitable carbon found for ether electrophile.")
+        return out
+
+    def electrophile_deleter(self, atom, mol):
+        O = atom.get_neighbors(filter=lambda x: x.element == "O")
+        if not O:
+            raise ReactionError(
+                "No oxygen neighbor found for ether electrophile deleter."
+            )
+        O = O.pop()
+        return O
+
 
 class Aldehyde(Reactivity):
     """
@@ -951,6 +1022,56 @@ class Thiol(Reactivity):
         return mol.get_neighbors(atom, filter=filter).pop()
 
 
+class Anhydride(Reactivity):
+    """
+    Predefined reactivity pattern for anhydrides.
+    Can act as electrophile."
+    """
+
+    centers = ("O",)
+
+    def electrophile_linker(self, mol):
+        filter = constraints.and_(
+            constraints.has_single_bond_with("C"),
+            constraints.all_neighbors_at(
+                1,
+                constraints.has_element("C"),
+                constraints.has_double_bond_with("O"),
+            ),
+        )
+        O = mol.get_atoms("O", by="element", filter=filter)
+        if not O:
+            raise ReactionError("No suitable electrophile linker found for anhydride.")
+        out = []
+        filter = constraints.not_H()
+        for o in O:
+            C1, C2 = o.get_neighbors()
+            n1 = C1.get_neighbors(n=4, filter=filter)
+            n2 = C2.get_neighbors(n=4, filter=filter)
+            if len(n1) < len(n2):
+                out.append(C2)
+            else:
+                out.append(C1)
+        if not out:
+            raise ReactionError("No suitable electrophile linker found for anhydride.")
+        return out
+
+    def electrophile_deleter(self, atom, mol):
+        neighbors = mol.get_neighbors(
+            atom,
+            filter=constraints.and_(
+                constraints.has_element("O"),
+                constraints.has_single_bonds(),
+            ),
+        )
+        return neighbors.pop()
+
+    def nucleophile_linker(self, mol):
+        raise NotImplementedError(
+            "Nucleophile linker for anhydride is not implemented."
+        )
+
+
 class AlkylHalide(Reactivity):
     """
     Predefined reactivity pattern for alkyl halides (F, Cl, Br, I)
@@ -1122,6 +1243,8 @@ _DEFAULT_REACTIVITIES = [
     Hydroxyl,
     AlkylHalide,
     CH,
+    Ether,
+    Anhydride,
 ]
 
 
@@ -1688,6 +1811,8 @@ __all__ = [
     "AlkylHalide",
     "Phosphate",
     "CH",
+    "Ether",
+    "Anhydride",
     "default_reactivities",
     "order_reactivities",
     "detect_sites",
