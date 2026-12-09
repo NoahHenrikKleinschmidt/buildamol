@@ -2013,6 +2013,15 @@ def test_acetylate():
         mol.show()
 
 
+def test_modifier_import_paths():
+    from buildamol import core
+    from buildamol.core import modifiers
+    from buildamol.core.Molecule import acetylate, fluorinate
+
+    assert acetylate is core.acetylate is bam.acetylate is modifiers.acetylate
+    assert fluorinate is core.fluorinate is bam.fluorinate is modifiers.fluorinate
+
+
 def test_aminate():
     mol = bam.Molecule.from_smiles("CC")
     n = mol.count_atoms()

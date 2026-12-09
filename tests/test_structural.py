@@ -2132,7 +2132,8 @@ def test_infer_reactivity_atoms_from_groups():
 
     link = bam.Linkage.from_functional_groups(mol, carboxyl, mol, amine)
     out = mol % link + mol
-    out.show()
+    if base.ALLOW_VISUAL:
+        out.show()
 
 
 def test_infer_bond_orders():
@@ -2955,8 +2956,8 @@ def test_adopt_from_template_partial_target():
 
     from buildamol.structural.groups import aromatic
 
-    template_anchor1 = aromatic.find_matches(template, template.atoms)[0][0]
-    target_anchor1 = aromatic.find_matches(target, target.atoms)[0][0]
+    template_anchor1 = aromatic.find_matches(template, template.atoms_)[0][0]
+    target_anchor1 = aromatic.find_matches(target, target.atoms_)[0][0]
     template_anchors23 = sorted(
         template_anchor1.get_neighbors(filter=lambda a: a.element == "C")
     )
