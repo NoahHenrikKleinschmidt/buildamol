@@ -3050,6 +3050,46 @@ def test_chiral_center_L_alanine_alpha_carbon_is_S():
     )
 
 
+@pytest.mark.parametrize(
+    "coords, expected",
+    [
+        ([(0, 1, 0), (1, -1, 0), (-1, -1, 0), (0, 0, -1)], "R"),
+        ([(0, 1, 0), (-1, -1, 0), (1, -1, 0), (0, 0, -1)], "S"),
+        ([(0, 1, 1), (1, -1, 1), (-1, -1, 1), (0, 0, 0.5)], "R"),
+    ],
+)
+def test_chiral_center_known_geometry(coords, expected):
+    mol = bam.Molecule.from_compound("ALA")
+    ca = mol.get_atom("CA")
+    ca.coord = np.zeros(3)
+    cc = bam.structural.ChiralCenter(ca)
+    for atom, coord in zip((cc.A, cc.B, cc.C, cc.D), coords):
+        atom.coord = np.array(coord, dtype=float)
+
+    assert cc.orientation == expected
+
+
+def test_chiral_center_mirrored_L_alanine_is_R():
+    mol = bam.Molecule.from_compound("ALA")
+    cc = bam.structural.ChiralCenter(mol.get_atom("CA"))
+    for atom in mol.get_atoms():
+        atom.coord = atom.coord * np.array([-1, 1, 1])
+
+    assert cc.is_R()
+
+
+@pytest.mark.parametrize("d_coord", [(0, 0, 1), (0, 1, 1)])
+def test_chiral_center_degenerate_geometry(d_coord):
+    mol = bam.Molecule.from_compound("ALA")
+    cc = bam.structural.ChiralCenter(mol.get_atom("CA"))
+    coords = [(0, 1, 1), (1, -1, 1), (-1, -1, 1), d_coord]
+    for atom, coord in zip((cc.A, cc.B, cc.C, cc.D), coords):
+        atom.coord = np.array(coord, dtype=float)
+
+    with pytest.raises(ValueError, match="coplanar"):
+        _ = cc.orientation
+
+
 def test_extended_neighbors_constraints():
     mol = bam.read_smiles("CC(Cl)OC(=O)CN")
     mol.drop_hydrogens()

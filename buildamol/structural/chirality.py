@@ -165,23 +165,20 @@ class ChiralCenter:
     # ------------------------------------------------------------------
 
     def _compute_orientation(self) -> str:
-        center = np.array(self._atom.get_coord(), dtype=float)
-        a_vec = np.array(self._A.get_coord(), dtype=float) - center
-        b_vec = np.array(self._B.get_coord(), dtype=float) - center
-        c_vec = np.array(self._C.get_coord(), dtype=float) - center
-        d_vec = np.array(self._D.get_coord(), dtype=float) - center
+        a_vec = np.array(self._A.get_coord(), dtype=float)
+        b_vec = np.array(self._B.get_coord(), dtype=float)
+        c_vec = np.array(self._C.get_coord(), dtype=float)
+        d_vec = np.array(self._D.get_coord(), dtype=float)
 
-        # Normal to the A→B→C plane via the right-hand rule.
-        # When this normal points in the same half-space as D, A→B→C appears
-        # counter-clockwise to an observer sitting opposite D  → S.
-        # When it points away from D, A→B→C is clockwise → R.
+        # Signed tetrahedral volume: positive means A→B→C is clockwise
+        # when viewed with D pointing away (R); negative means S.
         normal = np.cross(b_vec - a_vec, c_vec - a_vec)
-        dot = np.dot(normal, d_vec)
+        dot = np.dot(normal, d_vec - a_vec)
 
         if dot > 0:
-            return "S"
-        elif dot < 0:
             return "R"
+        elif dot < 0:
+            return "S"
         else:
             raise ValueError(
                 "Cannot determine chirality: substituents are coplanar or two "
