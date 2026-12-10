@@ -2157,6 +2157,24 @@ def test_infer_bond_orders():
             mol.show()
 
 
+def test_infer_bond_orders_independent_of_neighbor_order(monkeypatch):
+    # Neighbor sets are identity-hashed; force saturated neighbors (the methyls) first.
+    mol = bam.read_smiles("CC=CC")
+    for bond in mol.get_bonds():
+        mol.set_bond_order(*bond, 1)
+
+    original = mol.get_neighbors
+    monkeypatch.setattr(
+        mol,
+        "get_neighbors",
+        lambda *a, **kw: sorted(
+            original(*a, **kw), key=lambda x: mol.get_degree(x), reverse=True
+        ),
+    )
+    bam.structural.infer_bond_orders(mol, method="native")
+    assert sum(1 for _ in mol.get_double_bonds()) == 1
+
+
 def test_infer_bond_orders_2():
     mol = bam.read_smiles("NCc1cccc(NC(=O)Cc2ccccc2)c1")
     double_bonds = [i for i in mol.get_bonds() if i.order == 2]
@@ -2969,8 +2987,32 @@ def test_adopt_from_template_partial_target():
     assert n_double_bonds == 3
 
 
-# ============================================================
-# ChiralCenter tests
+def test_adopt_from_template_partial_target_independent_of_neighbor_order(
+    monkeypatch,
+):
+    # Atom neighbor sets are identity-hashed, so their order is memory-layout dependent.
+    # Force the worst case: the CH2OH carbon (C9) is visited before the ring carbon C7.
+    template = bam.read_smiles("CCc1ccccc1CO").drop_hydrogens()
+    target = bam.read_smiles("Cc1ccccc1").drop_hydrogens()
+    anchors = {"C2": "C3", "C1": "C2", "C3": "C4"}
+
+    original = bam.base_classes.Atom.get_neighbors
+    monkeypatch.setattr(
+        bam.base_classes.Atom,
+        "get_neighbors",
+        lambda self, *a, **kw: sorted(
+            original(self, *a, **kw), key=lambda x: x.serial_number, reverse=True
+        ),
+    )
+
+    target_to_template, _ = bam.structural.infer_mapping_from_template(
+        target, template, anchors=anchors, strict=False
+    )
+    mapping = {tgt.id: tpl.id for tgt, tpl in target_to_template.items()}
+    assert mapping["C6"] == "C7"
+    assert "C9" not in mapping.values()
+
+
 # ============================================================
 
 

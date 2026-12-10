@@ -83,10 +83,18 @@ def infer_mapping_from_template(
     queue = deque()
     queued = set()
 
+    # Atoms hash by object identity, so set iteration order depends on memory layout.
+    # Always iterate in index order to keep the mapping deterministic.
     def _enqueue_template_neighbors(template_atom):
-        for neighbor in template_atom.get_neighbors():
-            if neighbor in template_to_target or neighbor in queued:
-                continue
+        neighbors = sorted(
+            (
+                n
+                for n in template_atom.get_neighbors()
+                if n not in template_to_target and n not in queued
+            ),
+            key=template_indices.__getitem__,
+        )
+        for neighbor in neighbors:
             queue.append(neighbor)
             queued.add(neighbor)
 
@@ -99,7 +107,9 @@ def infer_mapping_from_template(
         best_score = (-1, np.inf)
         required_matches = min(min_anchor_matches, len(mapped_template_indices))
 
-        for target_atom in list(unmapped_targets):
+        for target_atom in target_atoms:
+            if target_atom not in unmapped_targets:
+                continue
             if target_atom.element != template_atom.element:
                 continue
             target_idx = target_indices[target_atom]
@@ -117,7 +127,7 @@ def infer_mapping_from_template(
             ):
                 best_candidate = target_atom
                 best_score = (match_count, score)
-        return best_candidate
+        return best_candidate, best_score
 
     for _, template_anchor in target_template_pairs:
         _enqueue_template_neighbors(template_anchor)
@@ -129,12 +139,33 @@ def infer_mapping_from_template(
 
         while queue:
             progress_made = False
-            level_size = len(queue)
-            for _ in range(level_size):
-                template_atom = queue.popleft()
-                queued.discard(template_atom)
-                candidate_target = _match_target(template_atom)
+            level = list(queue)
+            queue.clear()
+            queued.clear()
+
+            # Collect proposals for the whole level first, then assign the best
+            # matches first, so that e.g. a substituent atom cannot claim a target
+            # that a ring atom matches much better just because it was visited first.
+            proposals = []
+            for template_atom in level:
+                candidate_target, (match_count, score) = _match_target(template_atom)
                 if candidate_target is None:
+                    queue.append(template_atom)
+                    queued.add(template_atom)
+                    continue
+                proposals.append((template_atom, candidate_target, match_count, score))
+
+            proposals.sort(
+                key=lambda p: (
+                    -p[2],
+                    p[3],
+                    template_indices[p[0]],
+                    target_indices[p[1]],
+                )
+            )
+            for template_atom, candidate_target, _, _ in proposals:
+                if candidate_target not in unmapped_targets:
+                    # lost the target to a better match, retry in the next level
                     queue.append(template_atom)
                     queued.add(template_atom)
                     continue
