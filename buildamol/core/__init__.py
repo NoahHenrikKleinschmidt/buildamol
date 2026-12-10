@@ -9,3 +9,4 @@ from buildamol.core.Molecule import *
 from buildamol.core.Linkage import *
 from buildamol.core.reaction import *
 from buildamol.core.autoreact import *
+from buildamol.core.autosplit import *

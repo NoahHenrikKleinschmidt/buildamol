@@ -36,6 +36,21 @@ class Reactivity:
       matched group (these are claimed) and `specs` is a list of `SiteSpec` describing the reactive sites.
 
     Reactivities that do not define `centers` are detected using their linker/deleter functions instead (slower).
+
+    Retrosynthetic bond detection
+    -----------------------------
+    `match` answers the forward question "where can this group react?" and therefore only reports sites whose
+    leaving groups are still present. For retrosynthetic fragmentation (see `buildamol.core.autosplit.AutoSplit`)
+    the question is the reverse one: "which bond *inside* this group could a reaction have formed?". Reactivities
+    can answer it with:
+
+    - `match_autosplit(ctx, atom)` : return a list of `(atom1, atom2)` tuples of bonds of the matched group that
+      may be cleaved retrosynthetically. By default these are derived from `match`: every electrophilic site whose
+      leaving group is a heavy atom contributes the bond between its bonder and that leaving atom. Override this
+      when a group has cleavable bonds that `match` does not describe (see `Ester`, where the forward pattern only
+      names the acyl-oxygen bond but the alkyl-oxygen bond is cleavable too). It is consulted even on atoms that
+      `match` rejects, so a group can report bonds whose forward reading it does not offer at all (see `Amine`,
+      where a tertiary nitrogen is no forward nucleophile but its N-C bonds are still alkylations).
     """
 
     centers: tuple = None
@@ -68,6 +83,44 @@ class Reactivity:
             belonging to the matched group and specs is a list of `SiteSpec` objects.
         """
         return None
+
+    def match_autosplit(self, ctx: "Perception", atom: base_classes.Atom) -> list:
+        """
+        The bonds of a matched group that may be cleaved retrosynthetically.
+
+        The default implementation derives them from `match`: each electrophilic site whose leaving group is a
+        heavy atom yields the bond between the site's bonder and that leaving atom. Override to add bonds that
+        the forward pattern does not describe. This is called on every center atom of the
+        reactivity, including those where `match` returns None (such an atom is not claimed by the group).
+
+        Parameters
+        ----------
+        ctx : Perception
+            The perception context of the molecule (cached graph lookups).
+        atom : Atom
+            The center atom of the group (its element is one of `centers`).
+
+        Returns
+        -------
+        list
+            A list of `(atom1, atom2, tag)` tuples, where `tag` names the bond within the group so that
+            retrosynthesis rules can tell the bonds of one group apart. The bonds derived from `match`
+            all carry the tag `"leaving"` (atom1 is the electrophilic bonder, atom2 its leaving group).
+            Empty if the group has no cleavable bond.
+        """
+        result = self.match(ctx, atom)
+        if result is None:
+            return []
+        _, specs = result
+        bonds = []
+        for spec in specs:
+            if spec.role != "electrophile":
+                continue
+            for d in spec.deletes:
+                if ctx.el(d) != "H":
+                    bonds.append((spec.bonder, d, "leaving"))
+                    break
+        return bonds
 
     def __init__(self, *args, **kwargs):
         self._nucleophile_linker = None
@@ -603,6 +656,42 @@ class Amide(Reactivity):
                 specs.append(SiteSpec("nucleophile", n, tuple(H), 0.3, True))
         return tuple(footprint), specs
 
+    def match_autosplit(self, ctx, atom):
+        result = self.match(ctx, atom)
+        if result is None:
+            return []
+        O_double = result[0][1]
+        N = None
+        for n, o in ctx.bonds(atom):
+            if n is O_double:
+                continue
+            e = ctx.el(n)
+            if e == "N" and o == 1:
+                if N is not None:
+                    return []  # a urea, guanidine, ...: not a plain amide
+                N = n
+                continue
+            if e not in ("C", "H") or o != 1:
+                return []  # a carbamate, carbamoyl halide, ...
+        if N is None:
+            return []
+        substituents = [n for n, o in ctx.heavy(N) if n is not atom and o == 1]
+        bonds = []
+        # the acyl-nitrogen bond: an acylation of an amine. Cleavable unless the nitrogen only sits in
+        # the group because of another carbonyl (an imide), in which case the fragment is not an amine
+        if not ctx.in_ring(atom, N) and not any(
+            ctx.has_multiple_bond(s, to=("O", "S", "N")) for s in substituents
+        ):
+            bonds.append((atom, N, "leaving"))
+        # the nitrogen-alkyl bonds: an N-alkylation of the amide (the amide is the nucleophile here)
+        for s in substituents:
+            if ctx.el(s) != "C" or ctx.in_ring(N, s):
+                continue
+            if ctx.has_multiple_bond(s):
+                continue  # N-aryl / N-vinyl bonds are not made by alkylation
+            bonds.append((N, s, "alkyl"))
+        return bonds
+
     def nucleophile_linker(self, mol: core.Molecule):
         C = self.electrophile_linker(mol)
         N = []
@@ -677,6 +766,24 @@ class Ester(Carboxyl):
         if not ctx.in_ring(atom, bridge):
             specs.append(SiteSpec("electrophile", atom, (bridge,), 0.6, False))
         return footprint, specs
+
+    def match_autosplit(self, ctx, atom):
+        result = self.match(ctx, atom)
+        if result is None:
+            return []
+        footprint, _ = result
+        acyl, _, bridge = footprint[:3]
+        if ctx.in_ring(acyl, bridge):
+            return []
+        alkyl = next(
+            (n for n, _ in ctx.heavy(bridge) if n is not acyl),
+            None,
+        )
+        bonds = [(acyl, bridge, "leaving")]
+        # The alkyl bond can also be cleaved, though forward matching only describes acylation.
+        if alkyl is not None:
+            bonds.append((bridge, alkyl, "alkyl"))
+        return bonds
 
     def nucleophile_linker(self, mol):
         raise NotImplementedError(f"{self.name} cannot act as nucleophile")
@@ -1028,6 +1135,26 @@ class Amine(Reactivity):
         footprint = (atom, *H)
         return footprint, [SiteSpec("nucleophile", atom, tuple(H), score, True)]
 
+    def match_autosplit(self, ctx, atom):
+        # deliberately independent of `match`: a tertiary amine is not a forward site (it is both too
+        # hindered and has no hydrogen to lose) but its N-C bonds are alkylations all the same.
+        bonds = ctx.bonds(atom)
+        if len(bonds) != 3 or any(o != 1 for _, o in bonds):
+            return []  # a quaternary ammonium is not an amine (and cannot take the hydrogen back)
+        heavy = [n for n, _ in bonds if ctx.el(n) != "H"]
+        if any(ctx.el(n) != "C" for n in heavy):
+            return []
+        if any(ctx.has_multiple_bond(n, to=("O", "S", "N")) for n in heavy):
+            return []  # an amide / amidine nitrogen, not an amine
+        out = []
+        # every nitrogen-alkyl bond may have been made by an N-alkylation (the amine being the
+        # nucleophile). N-aryl and N-vinyl bonds are not, so sp2/sp3 carbons are told apart here.
+        for n in heavy:
+            if ctx.in_ring(atom, n) or ctx.has_multiple_bond(n):
+                continue
+            out.append((atom, n, "alkyl"))
+        return out
+
     def nucleophile_linker(self, mol: core.Molecule):
         filter = constraints.and_(
             constraints.has_single_bond_with("C"),
@@ -1338,6 +1465,7 @@ class CH(Reactivity):
 _DEFAULT_REACTIVITIES = [
     Carboxyl,
     Ester,
+    Thioester,
     Amide,
     Phosphate,
     Aldehyde,
@@ -1348,6 +1476,7 @@ _DEFAULT_REACTIVITIES = [
     AlkylHalide,
     CH,
     Ether,
+    Sulfide,
     Anhydride,
 ]
 
@@ -1907,6 +2036,7 @@ __all__ = [
     "Carboxyl",
     "Amide",
     "Ester",
+    "Thioester",
     "Aldehyde",
     "Ketone",
     "Hydroxyl",
@@ -1916,6 +2046,7 @@ __all__ = [
     "Phosphate",
     "CH",
     "Ether",
+    "Sulfide",
     "Anhydride",
     "default_reactivities",
     "order_reactivities",
