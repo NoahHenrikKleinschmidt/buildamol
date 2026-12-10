@@ -45,6 +45,12 @@ Reactivities
 The `reactivity` module contains methods for defining reactivities of atom groups (i.e. functional groups) in a molecule in order to guide connectivity between fragments.
 These reactivities can be used in conjunction with the `Reaction` class to define how molecules should react with each other. They are the successors of the older `FunctionalGroup` classes.
 
+The built-in ``Sulfide`` (``C-S-C``) and ``Thioester`` (``C(=O)-S-C``)
+patterns detect electrophilic sites like ``Ether`` and ``Ester``, respectively.
+They identify sulfur as the first atom of the leaving group and do not offer
+sites that require opening a ring. Use them with ``Reaction.from_reactivities``
+or supply custom ``AutoReact`` pair rules to select these electrophiles.
+
 .. dropdown:: Reactivities
       
    .. automodule:: buildamol.structural.reactivity
