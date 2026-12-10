@@ -11,6 +11,9 @@ from buildamol.structural.reactivity import (
     Reactivity,
     ReactionError,
     SiteMap,
+    Amine,
+    Sulfide,
+    Thioester,
 )
 
 
@@ -89,6 +92,50 @@ def test_detect_ester_is_not_carboxyl():
 def test_detect_lactone_has_no_leaving_group():
     _, sites = _sites("O=C1CCCO1")
     assert sites == set()
+
+
+@pytest.mark.parametrize(
+    "smiles, group, count, bonder_neighbors",
+    [
+        ("CSC", "Sulfide", 2, ["H", "H", "H", "S"]),
+        ("CSCC", "Sulfide", 1, ["C", "H", "H", "S"]),
+        ("CC(=O)SC", "Thioester", 1, ["C", "O", "S"]),
+    ],
+)
+def test_detect_sulfur_electrophiles(smiles, group, count, bonder_neighbors):
+    mol = bam.read_smiles(smiles)
+    sites = [s for s in detect_sites(mol) if s.reactivity != "CH"]
+    assert len(sites) == len({site.bonder for site in sites}) == count
+    sulfur = mol.get_atoms("S", by="element")[0]
+    for site in sites:
+        assert (site.reactivity, site.role, site.bonder.element) == (
+            group,
+            "electrophile",
+            "C",
+        )
+        assert site.deletes == (sulfur,)
+        neighbors = sorted(n.element for n in mol.get_neighbors(site.bonder))
+        assert neighbors == bonder_neighbors
+
+
+@pytest.mark.parametrize("smiles", ["C1CCSC1", "O=C1CCCS1", "CS(=O)C", "CSc1ccccc1"])
+def test_detect_no_sulfur_leaving_group(smiles):
+    _, sites = _sites(smiles)
+    assert sites == set()
+
+
+@pytest.mark.parametrize(
+    "smiles, reactivity, formula",
+    [
+        ("CSC", Sulfide(), {"C": 2, "H": 7, "N": 1}),
+        ("CC(=O)SC", Thioester(), {"C": 3, "H": 7, "N": 1, "O": 1}),
+    ],
+)
+def test_manual_sulfur_electrophile_reaction(smiles, reactivity, formula):
+    electrophile = bam.read_smiles(smiles)
+    amine = bam.read_smiles("CN")
+    reaction = bam.Reaction.from_reactivities(Amine(), reactivity)
+    assert _formula(reaction(electrophile, amine)) == formula
 
 
 def test_detect_phenol_is_nucleophile_only():
@@ -556,3 +603,40 @@ def test_double_bond_goes_to_new_partner_despite_id_clash():
     assert gly.get_atom("C2") is not None and acetone.get_atom("C2") is not None
     mol = bam.autoreact(gly, acetone)
     assert mol.to_smiles() == "CC(C)=NCC(=O)O"
+
+
+@pytest.mark.parametrize(
+    "electrophile, nucleophile, product, label",
+    [
+        # thioesters are acyl donors: more reactive than an ester, less than an anhydride
+        ("CCC(=O)SC", "CCN", "CCNC(=O)CC", "amide (thioester aminolysis)"),
+        ("CCC(=O)SC", "CCO", "CCOC(=O)CC", "ester (thioester)"),
+        ("CCC(=O)SC", "CCS", "CCSC(=O)CC", "thioester (thioester exchange)"),
+        # sulfides alkylate weakly, as ethers do
+        ("CCSCC", "CCN", "CCNCC", "N-alkylation (sulfide cleavage)"),
+        ("CCSCC", "CCO", "CCOCC", "ether (sulfide cleavage)"),
+        ("CCSCC", "CCS", "CCSCC", "thioether (sulfide cleavage)"),
+        # a thiol may also be alkylated by an alcohol
+        ("CCCCO", "CCS", "CCCCSCC", "thioether (dehydration)"),
+    ],
+)
+def test_sulfur_pairings(electrophile, nucleophile, product, label):
+    from rdkit import Chem
+
+    E, N = bam.read_smiles(electrophile), bam.read_smiles(nucleophile)
+    R = bam.AutoReact(cache=False)
+    candidate = R.best(E, N)
+    assert candidate.rule.label == label
+    out = R.apply(E, N)
+    assert Chem.CanonSmiles(out.to_smiles()) == Chem.CanonSmiles(product)
+
+
+def test_thioester_outranks_ester_as_acyl_donor():
+    """The table's own ordering: anhydride > thioester > ester, for the same acylation."""
+    from buildamol.core.autoreact import DEFAULT_PAIRS as pairs
+    for nucleophile in ("Amine", "Hydroxyl"):
+        assert (
+            pairs[(nucleophile, "Anhydride")].score
+            > pairs[(nucleophile, "Thioester")].score
+            > pairs[(nucleophile, "Ester")].score
+        )

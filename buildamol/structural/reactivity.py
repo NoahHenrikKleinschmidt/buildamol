@@ -649,37 +649,37 @@ class Ester(Carboxyl):
 
     centers = ("C",)
     supersedes = ("Hydroxyl", "Aldehyde", "Ketone", "Ether")
+    _bridge_element = "O"
 
     def match(self, ctx, atom):
         O_double = ctx.terminal_double(atom, "O")
         if O_double is None:
             return None
-        O_alk = None
+        bridge = None
         for n, o in ctx.bonds(atom):
             if n is O_double:
                 continue
             e = ctx.el(n)
-            if e == "O" and o == 1 and O_alk is None:
+            if e == self._bridge_element and o == 1 and bridge is None:
                 heavy = ctx.heavy(n)
                 if len(heavy) == 2 and all(
                     ctx.el(h) == "C" and ho == 1 for h, ho in heavy
                 ):
-                    O_alk = n
+                    bridge = n
                     continue
                 return None
             if e not in ("C", "H") or o != 1:
                 return None
-        if O_alk is None:
+        if bridge is None:
             return None
-        footprint = (atom, O_double, O_alk)
+        footprint = (atom, O_double, bridge)
         specs = []
-        # in a lactone the alkoxy group cannot leave without deleting the ring
-        if not ctx.in_ring(atom, O_alk):
-            specs.append(SiteSpec("electrophile", atom, (O_alk,), 0.6, False))
+        if not ctx.in_ring(atom, bridge):
+            specs.append(SiteSpec("electrophile", atom, (bridge,), 0.6, False))
         return footprint, specs
 
     def nucleophile_linker(self, mol):
-        raise NotImplementedError("Ester cannot act as nucleophile")
+        raise NotImplementedError(f"{self.name} cannot act as nucleophile")
 
     def electrophile_linker(self, mol):
         filter = constraints.and_(
@@ -738,16 +738,15 @@ class Ether(Reactivity):
             return None
         C1, C2 = (n for n, _ in bonds)
         footprint = (atom,)
-        # only dialkyl ethers (no aryl/vinyl ethers, acetal-like N/S/P neighbors) are cleaved;
-        # in a ring ether the leaving group cannot leave without deleting the ring
+        # Only dialkyl groups are cleaved; N/S/P substituents and rings prevent cleavage.
         for c in (C1, C2):
             if ctx.has_multiple_bond(c) or any(
-                ctx.el(n) in ("N", "S", "P") for n, _ in ctx.heavy(c)
+                n is not atom and ctx.el(n) in ("N", "S", "P") for n, _ in ctx.heavy(c)
             ):
                 return footprint, []
         if ctx.in_ring(atom, C1):
             return footprint, []
-        # the alkoxy group on the smaller side leaves (the larger side is kept), as in `electrophile_linker`
+        # The smaller side leaves; the larger side is kept.
         s1 = self._side_size(ctx, C1, atom)
         s2 = self._side_size(ctx, C2, atom)
         bonders = [C1, C2] if s1 == s2 else [C1 if s1 > s2 else C2]
@@ -755,7 +754,7 @@ class Ether(Reactivity):
         return footprint, specs
 
     def nucleophile_linker(self, mol):
-        raise NotImplementedError("Ether cannot act as nucleophile")
+        raise NotImplementedError(f"{self.name} cannot act as nucleophile")
 
     def electrophile_linker(self, mol):
         filter = constraints.has_neighbor_hist({"C": 2})
@@ -788,6 +787,57 @@ class Ether(Reactivity):
             )
         O = O.pop()
         return O
+
+
+def _matched_electrophile_linker(reactivity, mol):
+    ctx = Perception(mol)
+    bonders = []
+    for element in reactivity.centers:
+        for atom in ctx.by_element.get(element, ()):
+            result = reactivity.match(ctx, atom)
+            if result is not None and result[1]:
+                # A manual Reaction can cleave at most one side of each group.
+                bonders.append(result[1][0].bonder)
+    if not bonders:
+        raise ReactionError(
+            f"No suitable carbon found for {reactivity.name} electrophile."
+        )
+    return bonders
+
+
+def _matched_electrophile_deleter(reactivity, atom, mol):
+    ctx = Perception(mol, (atom, *mol.get_neighbors(atom)))
+    for element in reactivity.centers:
+        for center in ctx.by_element.get(element, ()):
+            result = reactivity.match(ctx, center)
+            if result is not None:
+                for spec in result[1]:
+                    if spec.bonder is atom:
+                        return spec.deletes[0]
+    raise ReactionError(f"No leaving group found for {reactivity.name} electrophile.")
+
+
+class Sulfide(Ether):
+    """
+    Reactivity pattern for sulfides (thioethers, C-S-C).
+    Like Ether, models cleavage of an acyclic dialkyl group at an electrophilic carbon.
+    """
+
+    centers = ("S",)
+    electrophile_linker = _matched_electrophile_linker
+    electrophile_deleter = _matched_electrophile_deleter
+
+
+class Thioester(Ester):
+    """
+    Reactivity pattern for thioesters (C(=O)-S-C).
+    Like Ester, the acyl carbon acts as the electrophile unless its leaving group is in a ring.
+    """
+
+    supersedes = ("Aldehyde", "Ketone", "Sulfide")
+    _bridge_element = "S"
+    electrophile_linker = _matched_electrophile_linker
+    electrophile_deleter = _matched_electrophile_deleter
 
 
 class Aldehyde(Reactivity):

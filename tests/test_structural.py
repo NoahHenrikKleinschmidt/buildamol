@@ -2824,6 +2824,68 @@ def test_aldehyde_reactivity():
     assert len(out.residues) == 2
 
 
+def test_sulfide_reactivity():
+
+    mol = bam.read_smiles("CSC").add_hydrogens()
+    mol.autolabel()
+
+    from buildamol.structural.reactivity import Sulfide, AlkylHalide, Thiol, Amine
+
+    sulfide = Sulfide()
+
+    matches = sulfide.find_atoms(mol, "electrophile", True)[0]
+    assert len(matches) == 1, "Should find one electrophilic sulfur"
+
+    A = bam.read_smiles("CS")
+    B = bam.read_smiles("CBr")
+
+    reaction = bam.Reaction.from_reactivities(Thiol(), AlkylHalide())
+    assert reaction.can_apply(B, A)
+    out = reaction(B, A)
+    matches = sulfide.find_atoms(out, "electrophile", True)[0]
+    assert len(matches) == 1, "Should find one electrophilic sulfur"
+    if base.ALLOW_VISUAL:
+        out.show2d()
+
+    reaction = bam.Reaction.from_reactivities(
+        Amine(),
+        Sulfide(),
+    )
+
+    A = bam.read_smiles("CSC")
+    B = bam.read_smiles("CCN")
+    assert reaction.can_apply(A, B)
+    out = reaction(A, B)
+
+    assert not out.get_atoms("S", by="element"), "Shouldn't have any sulfurs anymore"
+    matches = Amine().find_atoms(out, "electrophile", True)[0]
+    assert len(matches) != 0, "Should find one electrophilic nitrogen"
+    if base.ALLOW_VISUAL:
+        out.show2d()
+
+
+def test_thioester_reactivity():
+    mol = bam.read_smiles("CCC(=O)SC")
+    from buildamol.structural.reactivity import Thiol, Carboxyl, Thioester
+
+    thioester = Thioester()
+    matches = thioester.find_atoms(mol, "electrophile", True)[0]
+    assert len(matches) == 1, "Should find one electrophilic sulfur"
+
+    A = bam.read_smiles("CC(C)C(=O)O")
+    B = bam.read_smiles("CS")
+    reaction = bam.Reaction.from_reactivities(
+        Thiol(),
+        Carboxyl(),
+    )
+    assert reaction.can_apply(A, B)
+    out = reaction(A, B)
+    matches = thioester.find_atoms(out, "electrophile", True)[0]
+    assert len(matches) == 1, "Should find one electrophilic sulfur"
+    if base.ALLOW_VISUAL:
+        out.show2d()
+
+
 def test_multisite_react2():
     from buildamol.extensions.polymers.polycarbons import cyclic_alkane
 
