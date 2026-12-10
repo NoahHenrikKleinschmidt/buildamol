@@ -55,8 +55,8 @@ def test_connect():
 
 
 def test_reaction_can_apply_with_single_target():
-    A = bam.molecule("OCCO")
-    B = bam.molecule("c1ccccc1C")
+    A = bam.read_smiles("OCCO")
+    B = bam.read_smiles("c1ccccc1C")
 
     R = bam.Reaction(
         atom1=lambda mol: mol.get_atoms(
@@ -95,8 +95,8 @@ def test_reaction_can_apply_with_single_target():
 
 
 def test_reaction_can_apply_with_multiple_targets():
-    A = bam.molecule("OCCO")
-    B = bam.molecule("c1ccccc1C")
+    A = bam.read_smiles("OCCO")
+    B = bam.read_smiles("c1ccccc1C")
 
     R = bam.Reaction(
         atom1=lambda mol: mol.get_atoms(
@@ -138,5 +138,6 @@ def test_visual_setters():
 
     visual.render_2d()
 
-    mol = bam.molecule("CCO")
-    mol.show()
+    mol = bam.read_smiles("CCO")
+    v = mol.draw()
+    assert isinstance(v, visual.Chem2DViewer)

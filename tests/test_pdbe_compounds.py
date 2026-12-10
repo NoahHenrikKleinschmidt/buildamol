@@ -69,11 +69,11 @@ def test_compound_getting_types():
     assert isinstance(man_dict, dict)
 
     man_struct = comps.get("D-Mannose", by="name", return_type="structure")
-    assert isinstance(man_struct, bio.Structure.Structure)
+    assert isinstance(man_struct, bam.Structure)
     assert len(list(man_struct.get_atoms())) == 24
 
     man_res = comps.get("D-Mannose", by="name", return_type="residue")
-    assert isinstance(man_res, bio.Residue.Residue)
+    assert isinstance(man_res, bam.Residue)
     assert len(list(man_res.get_atoms())) == 24
 
     glc_mol = comps.get("Glucose", by="name")
@@ -89,7 +89,7 @@ def test_compound_getting_types():
     glc_struct = comps.get("Glucose", by="name", return_type="structure")
     assert isinstance(glc_struct, list)
     assert len(glc_struct) == 2
-    assert isinstance(glc_struct[0], bio.Structure.Structure)
+    assert isinstance(glc_struct[0], bam.Structure)
     assert len(list(glc_struct[0].get_atoms())) == 24
 
 
