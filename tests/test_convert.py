@@ -243,6 +243,40 @@ def test_to_rdkit5():
         assert bond.GetStereo() == bond_ref.GetStereo()
 
 
+@pytest.mark.skipif(not HAS_RDKIT, reason="rdkit not installed")
+def test_to_rdkit_hydrogen_modes():
+    Chem = bam.utils.Chem
+
+    mol = bam.read_smiles("CCO")
+    assert Chem.MolToSmiles(Chem.RemoveHs(mol.to_rdkit())) == "CCO"
+
+    mol.drop_hydrogens()
+    assert Chem.MolToSmiles(mol.to_rdkit()) == "CCO"
+    assert Chem.MolToSmiles(mol.to_rdkit(hydrogens="explicit")) == "[C][C][O]"
+
+    with pytest.raises(ValueError):
+        mol.to_rdkit(hydrogens="sometimes")
+
+
+@pytest.mark.skipif(not HAS_RDKIT, reason="rdkit not installed")
+def test_to_rdkit_copies_charges():
+    Chem = bam.utils.Chem
+
+    mol = bam.read_smiles("CC(=O)O")
+    oxygen = next(
+        a for a in mol.get_atoms("O", by="element") if mol.get_hydrogens(a)
+    )
+    mol.remove_atoms(*mol.get_hydrogens(oxygen))
+    oxygen.charge = -1
+    assert Chem.MolToSmiles(Chem.RemoveHs(mol.to_rdkit())) == "CC(=O)[O-]"
+
+    mol.drop_hydrogens()
+    assert Chem.MolToSmiles(mol.to_rdkit()) == "CC(=O)[O-]"
+
+    oxygen.charge = -0.4
+    assert Chem.MolToSmiles(mol.to_rdkit()) == "CC(=O)O"
+
+
 @pytest.mark.skipif(not HAS_STK, reason="stk not installed")
 def test_stk():
     mol = bam.Molecule.from_pdb(base.GLCPDB)
