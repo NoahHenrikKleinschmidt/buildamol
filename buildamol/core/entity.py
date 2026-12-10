@@ -50,7 +50,7 @@ class BaseEntity:
     )
 
     default_getitem_method = None
-    default_bonds_infer = "residue_internal"  # or "all"
+    default_bonds_infer = "all"  # or "residue_internal"
 
     def __init__(self, structure, model: int = 0):
         if not isinstance(structure, base_classes.Structure):
@@ -4769,7 +4769,7 @@ class BaseEntity:
         self,
         max_bond_length: float = None,
         restrict_residues: bool = None,
-        infer_bond_orders: bool = False,
+        infer_bond_orders: bool = True,
     ) -> list:
         """
         Infer bonds between atoms in the structure
@@ -5648,7 +5648,7 @@ class BaseEntity:
             mol.title = self.id
         return mol
 
-    def to_rdkit(self, sanitize: bool = True, **kwargs):
+    def to_rdkit(self, sanitize: bool = True, hydrogens: str = "auto", **kwargs):
         """
         Convert the molecule to an RDKit molecule
 
@@ -5659,13 +5659,20 @@ class BaseEntity:
             includes SSSR ring detection, which can hang indefinitely on
             large structures such as proteins. Set to False when only
             3-D coordinates and connectivity are needed.
+        hydrogens : str
+            "auto" (default) treats hydrogens as explicit if the molecule contains
+            any hydrogen atom and lets RDKit add implicit hydrogens otherwise.
+            Use "explicit" to never add implicit hydrogens, or "implicit" to always
+            allow them. Whole-number atom charges are copied as formal charges.
 
         Returns
         -------
         rdkit.Chem.rdchem.Mol
             The RDKit molecule
         """
-        mol = utils.convert.molecule_to_rdkit(self, sanitize=sanitize, **kwargs)
+        mol = utils.convert.molecule_to_rdkit(
+            self, sanitize=sanitize, hydrogens=hydrogens, **kwargs
+        )
         if self.id is not None:
             mol.SetProp("_Name", self.id)
         return mol

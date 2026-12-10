@@ -467,7 +467,9 @@ def _bond_type_maps():
     return _BAM_TO_RDKIT_BOND, _RDKIT_TO_BAM_BOND
 
 
-def molecule_to_rdkit(mol, sanitize: bool = True, **kwargs) -> "Chem.rdchem.Mol":
+def molecule_to_rdkit(
+    mol, sanitize: bool = True, hydrogens: str = "auto", **kwargs
+) -> "Chem.rdchem.Mol":
     """
     Directly convert a BuildAMol Molecule to an RDKit Mol by building an
     RWMol atom-by-atom and bond-by-bond, with no intermediate PDB file.
@@ -483,12 +485,28 @@ def molecule_to_rdkit(mol, sanitize: bool = True, **kwargs) -> "Chem.rdchem.Mol"
         hang indefinitely on large structures (ribosomes, large proteins).
         Set to False for large molecules when only 3-D coordinates and
         connectivity are needed.
+    hydrogens : str
+        How RDKit should treat hydrogens:
+
+        - "auto" (default): use "explicit" if the molecule contains any hydrogen
+          atom, otherwise "implicit".
+        - "explicit": the molecule's hydrogen atoms are the only hydrogens;
+          RDKit adds no implicit hydrogens.
+        - "implicit": let RDKit fill open valences with implicit hydrogens.
+
+    Whole-number atom charges are copied as formal charges. Fractional
+    (partial) charges are ignored.
 
     Returns
     -------
     rdkit.Chem.rdchem.Mol
         The RDKit molecule with a 3D conformer
     """
+    if hydrogens not in ("auto", "explicit", "implicit"):
+        raise ValueError(
+            f"hydrogens must be one of 'auto', 'explicit', or 'implicit', got {hydrogens!r}"
+        )
+
     bam_to_rd, _ = _bond_type_maps()
     rw = aux.Chem.RWMol()
 
@@ -503,9 +521,16 @@ def molecule_to_rdkit(mol, sanitize: bool = True, **kwargs) -> "Chem.rdchem.Mol"
         coords[i] = a.coord
         serial_to_idx[a.serial_number] = i
 
+    if hydrogens == "auto":
+        hydrogens = "explicit" if "H" in elements else "implicit"
+    no_implicit = hydrogens == "explicit"
+
     for bam_atom, elem in zip(atoms, elements):
         at = aux.Chem.Atom(elem)
-        at.SetNoImplicit(True)  # all Hs are explicit in the BuildAMol structure
+        at.SetNoImplicit(no_implicit)
+        charge = bam_atom.pqr_charge
+        if charge is not None and float(charge).is_integer():
+            at.SetFormalCharge(int(charge))
         try:
             parent = bam_atom.get_parent()
             resname = getattr(parent, "resname", "")

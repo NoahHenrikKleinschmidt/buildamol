@@ -88,8 +88,8 @@ class Hydrogenator:
         # Keeping mutation out of the loop avoids the O(n²) serial-number recount
         # that add_atoms() performs on every call (it counts all existing atoms
         # each time to assign the next serial number).
-        pending_atoms = []   # (Atom, parent_residue)
-        pending_bonds = []   # Bond objects
+        pending_atoms = []  # (Atom, parent_residue)
+        pending_bonds = []  # Bond objects
 
         graph = self._molecule._AtomGraph
         _graph_adj = graph._adj
@@ -322,7 +322,8 @@ def adjust_to_ph(
         )
     if not inplace:
         molecule = molecule.copy()
-    mol = molecule.remove_hydrogens().to_rdkit()
+    # molscrub's pKa reactions only work on molecules with implicit hydrogens.
+    mol = molecule.drop_hydrogens().to_rdkit(hydrogens="implicit")
 
     if isinstance(ph, (float, int)):
         pH_low = ph
